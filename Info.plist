@@ -22,6 +22,18 @@
 		</dict>
 		<dict>
 			<key>CFBundleTypeName</key>
+			<string>3105 Patch Package</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>LSHandlerRank</key>
+			<string>Owner</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>cz.kolbi.wqfiles.patch3105</string>
+			</array>
+		</dict>
+		<dict>
+			<key>CFBundleTypeName</key>
 			<string>ZIP Archive (custom inspector)</string>
 			<key>CFBundleTypeRole</key>
 			<string>Viewer</string>
@@ -193,6 +205,23 @@
 				<key>public.filename-extension</key>
 				<array>
 					<string>wqtheme</string>
+				</array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.data</string>
+			</array>
+			<key>UTTypeDescription</key>
+			<string>3105 Patch Package</string>
+			<key>UTTypeIdentifier</key>
+			<string>cz.kolbi.wqfiles.patch3105</string>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>3105</string>
 				</array>
 			</dict>
 		</dict>
