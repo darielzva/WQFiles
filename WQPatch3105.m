@@ -2,6 +2,7 @@
 #import <CommonCrypto/CommonCrypto.h>
 #import <Security/Security.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+#import <dlfcn.h>
 
 // Funciones AES-GCM de libcommonCrypto presentes en iOS
 extern CCCryptorStatus CCCryptorGCMOneshotEncrypt(
@@ -861,11 +862,42 @@ static NSString * _Nullable WQCanonicalRelativePath(NSString *raw) {
     return nil;
 }
 
-- (nullable NSString *)resolveContainerPathForBundleID:(NSString *)bundleID {
+- (NSArray<NSString *> *)allApplicationContainerPaths {
+    NSMutableOrderedSet<NSString *> *paths = [NSMutableOrderedSet orderedSet];
+
     NSArray<NSString *> *folders = [self.fm contentsOfDirectoryAtPath:kWQAppContainersRoot error:nil];
     for (NSString *folder in folders) {
-        NSString *full = [kWQAppContainersRoot stringByAppendingPathComponent:folder];
-        if ([[self readBundleIDInContainer:full] isEqualToString:bundleID]) {
+        [paths addObject:[kWQAppContainersRoot stringByAppendingPathComponent:folder]];
+    }
+
+    NSArray<NSString *> *(*lsProvider)(void) = dlsym(RTLD_DEFAULT, "wq_ls_container_paths");
+    if (lsProvider) {
+        for (NSString *p in (lsProvider() ?: @[])) {
+            if ([p containsString:@"/Containers/Data/Application/"]) {
+                [paths addObject:p];
+            }
+        }
+    }
+    return [paths array];
+}
+
+- (nullable NSString *)resolveBundleIDAtContainerPath:(NSString *)containerPath {
+    NSString *bid = [self readBundleIDInContainer:containerPath];
+    if (bid.length > 0) return bid;
+
+    NSString *(*labelResolver)(NSString *) = dlsym(RTLD_DEFAULT, "wq_bundle_id_for_container");
+    if (labelResolver) {
+        NSString *resolved = labelResolver(containerPath);
+        if ([resolved isKindOfClass:[NSString class]] && resolved.length > 0 && ![resolved hasPrefix:@"/"]) {
+            return resolved;
+        }
+    }
+    return nil;
+}
+
+- (nullable NSString *)resolveContainerPathForBundleID:(NSString *)bundleID {
+    for (NSString *full in [self allApplicationContainerPaths]) {
+        if ([[self resolveBundleIDAtContainerPath:full] isEqualToString:bundleID]) {
             return WQCanonicalPath(full);
         }
     }
@@ -873,14 +905,12 @@ static NSString * _Nullable WQCanonicalRelativePath(NSString *raw) {
 }
 
 - (NSArray<NSString *> *)installedAppBundleIdentifiers {
-    NSArray<NSString *> *folders = [self.fm contentsOfDirectoryAtPath:kWQAppContainersRoot error:nil];
-    NSMutableArray<NSString *> *bids = [NSMutableArray array];
-    for (NSString *folder in folders) {
-        NSString *full = [kWQAppContainersRoot stringByAppendingPathComponent:folder];
-        NSString *bid = [self readBundleIDInContainer:full];
-        if (bid) [bids addObject:bid];
+    NSMutableSet<NSString *> *bids = [NSMutableSet set];
+    for (NSString *full in [self allApplicationContainerPaths]) {
+        NSString *bid = [self resolveBundleIDAtContainerPath:full];
+        if (bid.length > 0) [bids addObject:bid];
     }
-    return [bids sortedArrayUsingSelector:@selector(localizedCaseInsensitiveCompare:)];
+    return [[bids allObjects] sortedArrayUsingSelector:@selector(localizedCaseInsensitiveCompare:)];
 }
 
 @end
@@ -1333,3 +1363,34 @@ trailingSwipeActionsConfigurationForRowAtIndexPath:(NSIndexPath *)indexPath {
 }
 
 @end
+
+#pragma mark - Importación externa (.3105 desde otras apps)
+
+void wq_import_patch3105_url(UIViewController * _Nullable host, NSURL *url) {
+    if (!url.isFileURL) return;
+    NSError *err = nil;
+    WQPatchItem *item = [[WQPatchManager sharedManager] importPatchFromURL:url password:nil error:&err];
+    if (!item) {
+        if (!host) return;
+        UIAlertController *a = [UIAlertController alertControllerWithTitle:@"Error al importar .3105"
+                                                                   message:err.localizedDescription ?: @"Archivo inválido."
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+        [a addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+        [host presentViewController:a animated:YES completion:nil];
+        return;
+    }
+
+    if (!host) return;
+    UINavigationController *nav = [host isKindOfClass:[UINavigationController class]]
+        ? (UINavigationController *)host
+        : host.navigationController;
+
+    if ([nav.topViewController isKindOfClass:[WQPatchesViewController class]]) {
+        [(WQPatchesViewController *)nav.topViewController performSelector:@selector(reloadPatches)];
+    } else if (nav) {
+        [nav pushViewController:[WQPatchesViewController new] animated:YES];
+    } else {
+        UINavigationController *modalNav = [[UINavigationController alloc] initWithRootViewController:[WQPatchesViewController new]];
+        [host presentViewController:modalNav animated:YES completion:nil];
+    }
+}
