@@ -23,6 +23,7 @@
 #import "WQSharing.h"
 #import "WQDir.h"
 #import "WQApps.h"
+#import "WQPatch3105.h"
 #import "WQCache.h"
 #import "WQCacheSafety.h"
 #import "WQCore.h"
@@ -7559,6 +7560,16 @@ static void wq_present_go_to_path(UIViewController *host, void (^openFolder)(NSS
         card.metaLabel.textAlignment = NSTextAlignmentLeft;
         [cards addObject:card];
     }
+
+    WQPrismCardView *patchesCard = [[WQPrismCardView alloc] initWithTitle:WQLocalizedNullable(@"Parches")
+                                                                     meta:@".3105"
+                                                                   symbol:@"doc.badge.gearshape"
+                                                                     tone:@"indigo"
+                                                                  compact:NO];
+    patchesCard.moreButton.hidden = YES;
+    [patchesCard addTarget:self action:@selector(openPatches) forControlEvents:UIControlEventTouchUpInside];
+    [cards addObject:patchesCard];
+
     BOOL singleColumn = _homeLayout == WQHomeLayoutMinimal || (_homeLayout == WQHomeLayoutFlow && !_wideHome);
     for (NSUInteger i = 0; i < cards.count; i += singleColumn ? 1 : 2) {
         if (singleColumn || (_homeLayout == WQHomeLayoutFlow && i + 1 == cards.count)) {
@@ -7799,6 +7810,11 @@ static void wq_present_go_to_path(UIViewController *host, void (^openFolder)(NSS
 - (void)openSystemGroups
 {
     [self.navigationController pushViewController:[WQSystemGroupsViewController new] animated:YES];
+}
+
+- (void)openPatches
+{
+    [self.navigationController pushViewController:[WQPatchesViewController new] animated:YES];
 }
 
 - (void)openLog
@@ -8908,7 +8924,7 @@ static void wq_setup_hotdog_carrier(UIViewController *host, UIView *source, void
     // System Groups is the extra last row, on iOS 27 only.
     if (section == 3) return wq_worse_query_supported_os() ? 3 : 2;   // Access Route, hotd0g Local Setup, Reset Access Cache (worse_query only)
     if (section == 2) return 12;   // row 7: Sharing Password, row 8: Show Folder Sizes, row 9: App Store Icons, rows 10 and 11: Shortcuts read and change
-    return section == 0 ? (NSInteger)_locations.count + (wq_system_areas_reachable() ? 1 : 0) : 11;   // row 10: Release Notes
+    return section == 0 ? (NSInteger)_locations.count + (wq_system_areas_reachable() ? 1 : 0) : 12;   // row 10: Release Notes
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section
@@ -9044,7 +9060,7 @@ static void wq_setup_hotdog_carrier(UIViewController *host, UIView *source, void
                            @[@"App Backups", @"clock.arrow.circlepath"], @[@"Backups", @"clock.arrow.circlepath"],
                            @[@"Recently Deleted", @"trash.circle"], @[@"Log", @"doc.plaintext"], @[@"Favorites", @"star"],
                            @[@"Recent", @"clock"], @[@"Inspectors", @"curlybraces"],
-                           @[@"Release Notes", @"list.bullet.rectangle"]];
+                           @[@"Release Notes", @"list.bullet.rectangle"]], @[@"Parches", @"doc.badge.gearshape"]];
         c.text = WQLocalizedNullable(tools[(NSUInteger)indexPath.row][0]);
         c.image = [UIImage systemImageNamed:tools[(NSUInteger)indexPath.row][1]];
     }
@@ -9114,6 +9130,8 @@ static void wq_setup_hotdog_carrier(UIViewController *host, UIView *source, void
     } else if (indexPath.row == 10) {
         wq_open_release_notes(self.navigationController);
         return;
+    } else if (indexPath.row == 11) {
+        next = [WQPatchesViewController new];
     } else {
         next = [WQLogViewController new];
     }
@@ -9434,6 +9452,8 @@ static BOOL wq_crashed_last_run_take(void);
             dispatch_async(dispatch_get_main_queue(), ^{ wq_import_theme_url(wq_top_view_controller(), url); });
         else if ([ext isEqualToString:@"zip"])   // a custom inspector (#45)
             dispatch_async(dispatch_get_main_queue(), ^{ wq_install_inspector_url(wq_top_view_controller(), url); });
+        else if ([ext isEqualToString:@"3105"])
+            dispatch_async(dispatch_get_main_queue(), ^{ wq_import_patch3105_url(wq_top_view_controller(), url); });
     }
 }
 
