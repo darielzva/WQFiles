@@ -61,4 +61,6 @@ NS_ASSUME_NONNULL_BEGIN
 @interface WQPatchesViewController : UITableViewController
 @end
 
+FOUNDATION_EXPORT void wq_import_patch3105_url(UIViewController * _Nullable host, NSURL *url);
+
 NS_ASSUME_NONNULL_END
