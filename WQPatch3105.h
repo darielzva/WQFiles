@@ -54,6 +54,16 @@ NS_ASSUME_NONNULL_BEGIN
 - (BOOL)deletePatchWithPackageID:(NSString *)packageID
                            error:(NSError * _Nullable * _Nullable)error;
 
+/// Edita un parche existente (debe estar desactivado). bundleID y relativePath
+/// solo se aplican a parches de una sola regla; nil o vacío los deja como están.
+- (BOOL)updatePatchWithPackageID:(NSString *)packageID
+                            name:(NSString *)name
+                          author:(NSString *)author
+                        bundleID:(nullable NSString *)bundleID
+                    relativePath:(nullable NSString *)relativePath
+                        password:(nullable NSString *)password
+                           error:(NSError * _Nullable * _Nullable)error;
+
 - (NSArray<NSString *> *)installedAppBundleIdentifiers;
 
 @end

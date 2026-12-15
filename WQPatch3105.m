@@ -1,4 +1,5 @@
 #import "WQPatch3105.h"
+#import "DMStyle.h"
 #import <CommonCrypto/CommonCrypto.h>
 #import <Security/Security.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
@@ -603,6 +604,133 @@ static NSString * _Nullable WQCanonicalRelativePath(NSString *raw) {
     return nil;
 }
 
+#pragma mark - Editar parche
+
+- (BOOL)updatePatchWithPackageID:(NSString *)packageID
+                            name:(NSString *)name
+                          author:(NSString *)author
+                        bundleID:(nullable NSString *)bundleID
+                    relativePath:(nullable NSString *)relativePath
+                        password:(nullable NSString *)password
+                           error:(NSError **)error {
+    if ([self isProjectApplied:packageID]) {
+        if (error) *error = WQPatchErr(11, @"Desactiva el parche antes de editarlo.");
+        return NO;
+    }
+    NSMutableArray<NSMutableDictionary *> *entries = [self loadIndex];
+    NSUInteger idx = [entries indexOfObjectPassingTest:^BOOL(NSDictionary *obj, NSUInteger i, BOOL *stop) {
+        (void)i; (void)stop;
+        return [obj[@"packageID"] isEqualToString:packageID];
+    }];
+    if (idx == NSNotFound) {
+        if (error) *error = WQPatchErr(1, @"Parche no encontrado.");
+        return NO;
+    }
+    NSMutableDictionary *entry = entries[idx];
+    NSURL *fileURL = [self.packagesDir URLByAppendingPathComponent:entry[@"filename"]];
+    NSData *data = [NSData dataWithContentsOfURL:fileURL];
+    if (!data) {
+        if (error) *error = WQPatchErr(1, @"No se encontró el archivo .3105 guardado.");
+        return NO;
+    }
+    NSDictionary *env = [self parseEnvelopeFromData:data error:error];
+    if (!env) return NO;
+    NSData *contentKey = nil;
+    NSDictionary *project = [self decodeProjectFromData:data
+                                               password:password
+                                         savedKeyBase64:entry[@"savedContentKeyBase64"]
+                                          outContentKey:&contentKey
+                                                  error:error];
+    if (!project) return NO;
+    if ([project[@"isPrivate"] boolValue] && ![entry[@"isAuthorCopy"] boolValue]) {
+        if (error) *error = WQPatchErr(6, @"Este parche privado no se puede editar.");
+        return NO;
+    }
+
+    NSString *cleanName = [name stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    NSString *cleanAuthor = [author stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] ?: @"";
+    if (cleanName.length == 0) {
+        if (error) *error = WQPatchErr(6, @"El nombre no puede estar vacío.");
+        return NO;
+    }
+
+    NSMutableDictionary *newProject = [project mutableCopy];
+    newProject[@"name"] = cleanName;
+    newProject[@"author"] = cleanAuthor;
+    newProject[@"updatedAt"] = @([NSDate timeIntervalSinceReferenceDate]);
+    NSMutableArray *rules = [(project[@"rules"] ?: @[]) mutableCopy];
+    NSString *newBundle = nil;
+
+    if (bundleID.length > 0 || relativePath.length > 0) {
+        if (rules.count != 1) {
+            if (error) *error = WQPatchErr(6, @"Solo se puede cambiar el destino de parches con una regla.");
+            return NO;
+        }
+        NSMutableDictionary *rule = [rules[0] mutableCopy];
+        if (bundleID.length > 0) {
+            NSString *cleanBundle = [bundleID stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+            if (!WQIsValidBundleID(cleanBundle)) {
+                if (error) *error = WQPatchErr(6, @"Bundle ID no válido.");
+                return NO;
+            }
+            rule[@"bundleID"] = cleanBundle;
+            newProject[@"bundleIdentifiers"] = @[cleanBundle];
+            newBundle = cleanBundle;
+        }
+        if (relativePath.length > 0) {
+            NSString *cleanRel = WQCanonicalRelativePath(relativePath);
+            if (!cleanRel) {
+                if (error) *error = WQPatchErr(6, @"Ruta relativa no válida.");
+                return NO;
+            }
+            rule[@"relativePath"] = cleanRel;
+        }
+        rules[0] = rule;
+    }
+    newProject[@"rules"] = rules;
+
+    NSMutableDictionary *digests = [NSMutableDictionary dictionary];
+    for (NSDictionary *rule in rules) {
+        NSData *rep = rule[@"replacementData"];
+        if ([rep isKindOfClass:[NSData class]] && rule[@"id"]) digests[rule[@"id"]] = WQSHA256(rep);
+    }
+    NSDictionary *payloadDict = @{ @"project": newProject, @"replacementDigests": digests };
+    NSData *payloadBin = [NSPropertyListSerialization dataWithPropertyList:payloadDict
+                                                                    format:NSPropertyListBinaryFormat_v1_0
+                                                                   options:0
+                                                                     error:error];
+    if (!payloadBin) return NO;
+
+    NSInteger schemaVersion = [env[@"schemaVersion"] integerValue];
+    NSString *pkgID = env[@"packageID"];
+    NSString *payloadAAD = [NSString stringWithFormat:@"3105PATCH/v%ld/payload/%@", (long)schemaVersion, pkgID];
+    NSData *encPayload = WQAESGCMSeal(payloadBin, contentKey, [payloadAAD dataUsingEncoding:NSUTF8StringEncoding]);
+    if (!encPayload) {
+        if (error) *error = WQPatchErr(6, @"Error al cifrar el paquete.");
+        return NO;
+    }
+    NSMutableDictionary *newEnv = [env mutableCopy];
+    newEnv[@"encryptedPayload"] = encPayload;
+    NSData *envBin = [NSPropertyListSerialization dataWithPropertyList:newEnv
+                                                                format:NSPropertyListBinaryFormat_v1_0
+                                                               options:0
+                                                                 error:error];
+    if (!envBin) return NO;
+    NSMutableData *finalData = [NSMutableData dataWithBytes:kWQPatchMagicBytes length:10];
+    [finalData appendData:envBin];
+    if (![finalData writeToURL:fileURL atomically:YES]) {
+        if (error) *error = WQPatchErr(6, @"No se pudo guardar el parche editado.");
+        return NO;
+    }
+
+    entry[@"name"] = cleanName;
+    entry[@"author"] = cleanAuthor;
+    if (newBundle) entry[@"bundleIdentifiers"] = @[newBundle];
+    entry[@"savedContentKeyBase64"] = [contentKey base64EncodedStringWithOptions:0];
+    [self saveIndex:entries];
+    return YES;
+}
+
 #pragma mark - Leer Contenido de .3105
 
 - (nullable NSArray<WQPatchRuleItem *> *)unlockAndReadRulesForPackageID:(NSString *)packageID
@@ -1194,6 +1322,16 @@ static void WQStyleCardContainer(UIView *card, CGFloat radius) {
         blur.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         blur.userInteractionEnabled = NO;
         [card insertSubview:blur atIndex:0];
+    } else if (dm_glass_enabled()) {
+        // Modo clásico con vidrio, como las tarjetas del inicio de DMFILES.
+        card.backgroundColor = [UIColor clearColor];
+        card.layer.borderWidth = 0.5;
+        card.layer.borderColor = [[UIColor whiteColor] colorWithAlphaComponent:0.28].CGColor;
+        UIVisualEffectView *blur = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThinMaterial]];
+        blur.frame = card.bounds;
+        blur.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        blur.userInteractionEnabled = NO;
+        [card insertSubview:blur atIndex:0];
     } else {
         card.backgroundColor = [UIColor secondarySystemGroupedBackgroundColor];
         card.layer.borderWidth = 0.0;
@@ -1209,7 +1347,9 @@ static void WQStyleCardContainer(UIView *card, CGFloat radius) {
 @implementation WQPatchesViewController
 
 - (instancetype)init {
-    return [super initWithStyle:UITableViewStyleInsetGrouped];
+    // Plana: las tarjetas se dibujan a mano a lo ancho; en InsetGrouped la celda
+    // ya viene con margen y la tarjeta se salía por la derecha (cortaba el interruptor).
+    return [super initWithStyle:UITableViewStylePlain];
 }
 
 - (void)viewDidLoad {
@@ -1300,6 +1440,7 @@ static void WQStyleCardContainer(UIView *card, CGFloat radius) {
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
     UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
     cell.backgroundColor = [UIColor clearColor];
+    cell.backgroundView = [UIView new];   // sin el fondo de vidrio de la celda: la tarjeta ya es el fondo
     cell.selectionStyle = UITableViewCellSelectionStyleNone;
 
     if (self.patches.count == 0) {
@@ -1363,6 +1504,7 @@ static void WQStyleCardContainer(UIView *card, CGFloat radius) {
     if (self.patches.count == 0 || (NSUInteger)indexPath.row >= self.patches.count) return;
     WQPatchItem *patch = self.patches[(NSUInteger)indexPath.row];
     UITableViewCell *cell = [tableView cellForRowAtIndexPath:indexPath];
+    __weak typeof(self) weakSelf = self;
 
     UIAlertController *sheet = [UIAlertController alertControllerWithTitle:patch.name
                                                                    message:nil
@@ -1371,50 +1513,181 @@ static void WQStyleCardContainer(UIView *card, CGFloat radius) {
                                               style:UIAlertActionStyleDefault
                                             handler:^(UIAlertAction *a) {
         (void)a;
-        NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
-        NSString *pkgPath = [[docs stringByAppendingPathComponent:@"WQPatches3105/Packages"]
-            stringByAppendingPathComponent:[NSString stringWithFormat:@"%@.3105", patch.packageID]];
-        if ([[NSFileManager defaultManager] fileExistsAtPath:pkgPath]) {
-            NSURL *pkgURL = [NSURL fileURLWithPath:pkgPath];
-            UIActivityViewController *av = [[UIActivityViewController alloc] initWithActivityItems:@[pkgURL] applicationActivities:nil];
-            av.popoverPresentationController.sourceView = cell ?: self.view;
-            av.popoverPresentationController.sourceRect = (cell ?: self.view).bounds;
-            [self presentViewController:av animated:YES completion:nil];
-        } else {
-            [self alert:@"No encontrado" msg:@"No se encontró el archivo .3105 guardado."];
-        }
+        [weakSelf exportPatch:patch fromView:cell];
+    }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Editar parche"
+                                              style:UIAlertActionStyleDefault
+                                            handler:^(UIAlertAction *a) {
+        (void)a;
+        [weakSelf editPatch:patch];
     }]];
     [sheet addAction:[UIAlertAction actionWithTitle:@"Eliminar parche"
                                               style:UIAlertActionStyleDestructive
                                             handler:^(UIAlertAction *a) {
         (void)a;
-        if (patch.isApplied) {
-            [[WQPatchManager sharedManager] setPatchActive:NO packageID:patch.packageID password:nil error:nil];
-        }
-        NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
-        NSString *baseDir = [docs stringByAppendingPathComponent:@"WQPatches3105"];
-        NSString *pkgPath = [[baseDir stringByAppendingPathComponent:@"Packages"]
-            stringByAppendingPathComponent:[NSString stringWithFormat:@"%@.3105", patch.packageID]];
-        [[NSFileManager defaultManager] removeItemAtPath:pkgPath error:nil];
-
-        NSString *indexPath = [baseDir stringByAppendingPathComponent:@"index.plist"];
-        NSMutableArray *entries = [[NSMutableArray alloc] initWithContentsOfFile:indexPath];
-        if ([entries isKindOfClass:[NSMutableArray class]]) {
-            NSIndexSet *matches = [entries indexesOfObjectsPassingTest:^BOOL(NSDictionary *obj, NSUInteger idx, BOOL *stop) {
-                (void)idx; (void)stop;
-                return [obj[@"packageID"] isEqualToString:patch.packageID];
-            }];
-            if (matches.count > 0) {
-                [entries removeObjectsAtIndexes:matches];
-                [entries writeToFile:indexPath atomically:YES];
-            }
-        }
-        [self reloadPatches];
+        [weakSelf confirmDeletePatch:patch];
     }]];
     [sheet addAction:[UIAlertAction actionWithTitle:@"Cancelar" style:UIAlertActionStyleCancel handler:nil]];
     sheet.popoverPresentationController.sourceView = cell ?: self.view;
     sheet.popoverPresentationController.sourceRect = (cell ?: self.view).bounds;
     [self presentViewController:sheet animated:YES completion:nil];
+}
+
+// Mantener presionado un parche: exportar, editar o eliminar.
+- (UIContextMenuConfiguration *)tableView:(UITableView *)tableView
+contextMenuConfigurationForRowAtIndexPath:(NSIndexPath *)indexPath
+                                    point:(CGPoint)point {
+    (void)point;
+    if (self.patches.count == 0 || (NSUInteger)indexPath.row >= self.patches.count) return nil;
+    WQPatchItem *patch = self.patches[(NSUInteger)indexPath.row];
+    __weak typeof(self) weakSelf = self;
+    return [UIContextMenuConfiguration configurationWithIdentifier:nil
+                                                   previewProvider:nil
+                                                    actionProvider:^UIMenu * _Nullable(NSArray<UIMenuElement *> *suggested) {
+        (void)suggested;
+        UIAction *export = [UIAction actionWithTitle:@"Exportar parche"
+                                               image:[UIImage systemImageNamed:@"square.and.arrow.up"]
+                                          identifier:nil
+                                             handler:^(__kindof UIAction *action) {
+            (void)action;
+            [weakSelf exportPatch:patch fromView:[tableView cellForRowAtIndexPath:indexPath]];
+        }];
+        UIAction *edit = [UIAction actionWithTitle:@"Editar parche"
+                                             image:[UIImage systemImageNamed:@"pencil"]
+                                        identifier:nil
+                                           handler:^(__kindof UIAction *action) {
+            (void)action;
+            [weakSelf editPatch:patch];
+        }];
+        UIAction *del = [UIAction actionWithTitle:@"Eliminar parche"
+                                            image:[UIImage systemImageNamed:@"trash"]
+                                       identifier:nil
+                                          handler:^(__kindof UIAction *action) {
+            (void)action;
+            [weakSelf confirmDeletePatch:patch];
+        }];
+        del.attributes = UIMenuElementAttributesDestructive;
+        return [UIMenu menuWithTitle:patch.name children:@[export, edit, del]];
+    }];
+}
+
+- (void)exportPatch:(WQPatchItem *)patch fromView:(nullable UIView *)source {
+    NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+    NSString *pkgPath = [[docs stringByAppendingPathComponent:@"WQPatches3105/Packages"]
+        stringByAppendingPathComponent:[NSString stringWithFormat:@"%@.3105", patch.packageID]];
+    if (![[NSFileManager defaultManager] fileExistsAtPath:pkgPath]) {
+        [self alert:@"No encontrado" msg:@"No se encontró el archivo .3105 guardado."];
+        return;
+    }
+    UIActivityViewController *av = [[UIActivityViewController alloc] initWithActivityItems:@[[NSURL fileURLWithPath:pkgPath]]
+                                                                     applicationActivities:nil];
+    av.popoverPresentationController.sourceView = source ?: self.view;
+    av.popoverPresentationController.sourceRect = (source ?: self.view).bounds;
+    [self presentViewController:av animated:YES completion:nil];
+}
+
+- (void)confirmDeletePatch:(WQPatchItem *)patch {
+    __weak typeof(self) weakSelf = self;
+    UIAlertController *a = [UIAlertController alertControllerWithTitle:@"Eliminar parche"
+                                                               message:[NSString stringWithFormat:@"¿Eliminar \"%@\"? Si está activo se desactivará primero.", patch.name]
+                                                        preferredStyle:UIAlertControllerStyleAlert];
+    [a addAction:[UIAlertAction actionWithTitle:@"Cancelar" style:UIAlertActionStyleCancel handler:nil]];
+    [a addAction:[UIAlertAction actionWithTitle:@"Eliminar" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *act) {
+        (void)act;
+        [weakSelf deletePatch:patch];
+    }]];
+    [self presentViewController:a animated:YES completion:nil];
+}
+
+- (void)deletePatch:(WQPatchItem *)patch {
+    if (patch.isApplied) {
+        NSError *offErr = nil;
+        if (![[WQPatchManager sharedManager] setPatchActive:NO packageID:patch.packageID password:nil error:&offErr]) {
+            [self alert:@"Error al desactivar" msg:offErr.localizedDescription ?: @"No se pudo desactivar el parche."];
+            [self reloadPatches];
+            return;
+        }
+    }
+    NSError *err = nil;
+    if (![[WQPatchManager sharedManager] deletePatchWithPackageID:patch.packageID error:&err]) {
+        [self alert:@"No se pudo eliminar" msg:err.localizedDescription ?: @"Error desconocido."];
+    }
+    [self reloadPatches];
+}
+
+- (void)editPatch:(WQPatchItem *)patch {
+    if (patch.isApplied) {
+        [self alert:@"Parche activo" msg:@"Desactiva el parche antes de editarlo."];
+        return;
+    }
+    if (patch.isPasswordProtected && !patch.isUnlocked) {
+        __weak typeof(self) weakSelf = self;
+        [self promptPassword:^(NSString * _Nullable pwd) {
+            if (pwd.length) [weakSelf presentEditorForPatch:patch password:pwd];
+        }];
+        return;
+    }
+    [self presentEditorForPatch:patch password:nil];
+}
+
+- (void)presentEditorForPatch:(WQPatchItem *)patch password:(nullable NSString *)pwd {
+    NSError *err = nil;
+    NSArray<WQPatchRuleItem *> *rules = [[WQPatchManager sharedManager] unlockAndReadRulesForPackageID:patch.packageID
+                                                                                               password:pwd
+                                                                                                  error:&err];
+    if (!rules) {
+        [self alert:@"No se pudo abrir" msg:err.localizedDescription ?: @"No se pudo leer el parche."];
+        return;
+    }
+    if (rules.count == 0) {
+        [self alert:@"No se puede editar" msg:@"Este parche privado oculta sus reglas."];
+        return;
+    }
+    BOOL single = rules.count == 1;
+    WQPatchRuleItem *rule = rules.firstObject;
+
+    UIAlertController *a = [UIAlertController alertControllerWithTitle:@"Editar parche"
+                                                               message:single ? nil : @"Este parche tiene varias reglas: solo se pueden editar el nombre y el autor."
+                                                        preferredStyle:UIAlertControllerStyleAlert];
+    [a addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+        tf.placeholder = @"Nombre del parche";
+        tf.text = patch.name;
+    }];
+    [a addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+        tf.placeholder = @"Autor (opcional)";
+        tf.text = patch.author;
+    }];
+    if (single) {
+        [a addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+            tf.placeholder = @"Bundle ID";
+            tf.text = rule.bundleID;
+            tf.autocapitalizationType = UITextAutocapitalizationTypeNone;
+            tf.autocorrectionType = UITextAutocorrectionTypeNo;
+        }];
+        [a addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+            tf.placeholder = @"Ruta relativa";
+            tf.text = rule.relativePath;
+            tf.autocapitalizationType = UITextAutocapitalizationTypeNone;
+            tf.autocorrectionType = UITextAutocorrectionTypeNo;
+        }];
+    }
+    __weak typeof(self) weakSelf = self;
+    [a addAction:[UIAlertAction actionWithTitle:@"Cancelar" style:UIAlertActionStyleCancel handler:nil]];
+    [a addAction:[UIAlertAction actionWithTitle:@"Guardar" style:UIAlertActionStyleDefault handler:^(UIAlertAction *act) {
+        (void)act;
+        NSArray<UITextField *> *fields = a.textFields;
+        NSError *saveErr = nil;
+        BOOL ok = [[WQPatchManager sharedManager] updatePatchWithPackageID:patch.packageID
+                                                                      name:fields[0].text ?: @""
+                                                                    author:fields[1].text ?: @""
+                                                                  bundleID:single ? fields[2].text : nil
+                                                              relativePath:single ? fields[3].text : nil
+                                                                  password:nil
+                                                                     error:&saveErr];
+        if (!ok) [weakSelf alert:@"No se pudo guardar" msg:saveErr.localizedDescription ?: @"Error desconocido."];
+        [weakSelf reloadPatches];
+    }]];
+    [self presentViewController:a animated:YES completion:nil];
 }
 
 - (void)toggleChanged:(UISwitch *)sender {
