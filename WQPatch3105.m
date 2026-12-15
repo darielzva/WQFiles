@@ -3,6 +3,10 @@
 #import <Security/Security.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <dlfcn.h>
+#import "WQAccess.h"
+#import "WQLaunchServices.h"
+#import "WQCore.h"
+#import "WQDir.h"
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wnullability-completeness"
 #pragma clang diagnostic ignored "-Wunused-parameter"
@@ -703,6 +707,7 @@ static NSString * _Nullable WQCanonicalRelativePath(NSString *raw) {
                     if (error) *error = WQPatchErr(8, [NSString stringWithFormat:@"App no encontrada: %@", bid]);
                     return NO;
                 }
+                wq_grant(cPath);
                 roots[bid] = cPath;
             }
         }
@@ -848,47 +853,59 @@ static NSString * _Nullable WQCanonicalRelativePath(NSString *raw) {
     return YES;
 }
 
-#pragma mark - Descubrimiento seguro de contenedores instalados
-
-- (nullable NSString *)readBundleIDInContainer:(NSString *)containerPath {
-    NSArray<NSString *> *metaFiles = @[
-        @".com.apple.mobile_container_manager.metadata.plist",
-        @".wq-container-metadata.plist"
-    ];
-    for (NSString *meta in metaFiles) {
-        NSString *plistPath = [containerPath stringByAppendingPathComponent:meta];
-        NSDictionary *dict = [NSDictionary dictionaryWithContentsOfFile:plistPath];
-        if ([dict isKindOfClass:[NSDictionary class]]) {
-            NSString *bid = dict[@"MCMMetadataIdentifier"];
-            if ([bid isKindOfClass:[NSString class]] && bid.length > 0) {
-                return bid;
-            }
-        }
-    }
-    return nil;
-}
+#pragma mark - Descubrimiento de contenedores con WQLaunchServices y WQAccess
 
 - (NSArray<NSString *> *)allApplicationContainerPaths {
+    if (!wq_display_names_loaded()) {
+        wq_load_display_names();
+    }
     NSMutableOrderedSet<NSString *> *paths = [NSMutableOrderedSet orderedSet];
-    NSArray<NSString *> *folders = [self.fm contentsOfDirectoryAtPath:kWQAppContainersRoot error:nil];
-    for (NSString *folder in folders) {
-        if (folder.length > 0) {
-            [paths addObject:[kWQAppContainersRoot stringByAppendingPathComponent:folder]];
+    for (NSString *path in wq_ls_container_paths(nil) ?: @[]) {
+        if ([path hasPrefix:@"/private/var/mobile/Containers/Data/Application/"]) {
+            [paths addObject:path];
         }
+    }
+    for (NSString *path in wq_enumerate(kWQAppContainersRoot, 0, nil, nil) ?: @[]) {
+        [paths addObject:path];
     }
     return [paths array];
 }
 
 - (nullable NSString *)resolveBundleIDAtContainerPath:(NSString *)containerPath {
-    return [self readBundleIDInContainer:containerPath];
+    if (containerPath.length == 0) return nil;
+    NSString *bid = wq_bundle_id_for_container(containerPath);
+    if (bid.length > 0) return bid;
+    if (wq_grant(containerPath)) {
+        bid = wq_container_label(containerPath);
+        if (bid.length > 0) return bid;
+    }
+    return nil;
 }
 
 - (nullable NSString *)resolveContainerPathForBundleID:(NSString *)bundleID {
     if (bundleID.length == 0) return nil;
-    for (NSString *full in [self allApplicationContainerPaths]) {
-        NSString *found = [self resolveBundleIDAtContainerPath:full];
-        if ([found isEqualToString:bundleID]) {
-            return WQCanonicalPath(full);
+    if (!wq_display_names_loaded()) {
+        wq_load_display_names();
+    }
+    NSString *home = [NSHomeDirectory() stringByResolvingSymlinksInPath];
+    struct stat st;
+
+    // 1. Buscar primero en la base de datos de LaunchServices
+    for (NSString *path in wq_ls_container_paths(nil) ?: @[]) {
+        if (![path hasPrefix:@"/private/var/mobile/Containers/Data/Application/"]) continue;
+        if (![wq_bundle_id_for_container(path) isEqualToString:bundleID]) continue;
+        if ([[path stringByResolvingSymlinksInPath] isEqualToString:home]) continue;
+        if (wq_grant(path) && wq_stat(path, &st) && S_ISDIR(st.st_mode)) {
+            return WQCanonicalPath(path);
+        }
+    }
+
+    // 2. Respaldo en disco usando wq_enumerate y wq_container_label
+    for (NSString *path in wq_enumerate(kWQAppContainersRoot, 0, nil, nil) ?: @[]) {
+        if ([[path stringByResolvingSymlinksInPath] isEqualToString:home]) continue;
+        if (!(wq_grant(path) && wq_stat(path, &st) && S_ISDIR(st.st_mode))) continue;
+        if ([wq_container_label(path) isEqualToString:bundleID]) {
+            return WQCanonicalPath(path);
         }
     }
     return nil;
