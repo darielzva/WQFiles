@@ -1338,6 +1338,327 @@ static void WQStyleCardContainer(UIView *card, CGFloat radius) {
     }
 }
 
+#pragma mark - Editar parche (pantalla completa, estilo DMFILES)
+
+// La pantalla de editar un parche .3105 con el mismo aspecto que el
+// formulario de parches de DMFILES: rutas predefinidas arriba, nombre,
+// autor, bundle ID, ruta (con "Buscar ruta") y archivo; la X cierra y
+// Guardar es la pastilla azul de la esquina superior derecha.
+
+@interface WQPatchManager (WQRoutePicker)
+- (nullable NSString *)resolveContainerPathForBundleID:(NSString *)bundleID;
+@end
+
+static NSArray<NSDictionary *> *WQPatchPresets(void)
+{
+    static NSArray<NSDictionary *> *presets;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        presets = @[
+            @{@"title": @"SHADER FF NORMAL", @"symbol": @"cpu", @"bundleID": @"com.dts.freefireth",
+              @"path": @"Documents/contentcache/Optional/ios/gameassetbundles/shaders.P0K3UG2TfecMBhWMMV~2Fu8ReudIk~3D"},
+            @{@"title": @"AVATAR FF NORMAL", @"symbol": @"person.crop.square", @"bundleID": @"com.dts.freefireth",
+              @"path": @"Documents/contentcache/Compulsory/ios/gameassetbundles/avatar/assetindexer.U6Zffc4YIR3DslNj3cXvYGAqz58~3D"},
+            @{@"title": @"SHADER FF MAX", @"symbol": @"cpu", @"bundleID": @"com.dts.freefiremax",
+              @"path": @"Documents/contentcache/Optional/ios/gameassetbundles/shaders.eDjuzR1ocvtcFd~2BTzimtXF99jqU~3D"},
+            @{@"title": @"AVATAR FF MAX", @"symbol": @"person.crop.square", @"bundleID": @"com.dts.freefiremax",
+              @"path": @"Documents/contentcache/Compulsory/ios/gameassetbundles/avatar/assetindexer.YJ~2FW7EkU5pRkVg51NrKyx4LXid8~3D"},
+        ];
+    });
+    return presets;
+}
+
+typedef NS_ENUM(NSInteger, WQPatchEditRow) {
+    WQPatchEditRowName = 0,
+    WQPatchEditRowAuthor,
+    WQPatchEditRowBundleID,   // solo con una regla
+    WQPatchEditRowTargetPath, // solo con una regla
+    WQPatchEditRowFile,       // solo con una regla
+    WQPatchEditRowCount
+};
+
+@interface WQPatchEditViewController : UITableViewController <WQPatchRoutePickerDelegate>
+@property (nonatomic, strong) WQPatchItem *patch;
+@property (nonatomic, strong, nullable) WQPatchRuleItem *rule;
+@property (nonatomic, copy, nullable) void (^onSaved)(void);
+@property (nonatomic, strong) UITextField *nameField;
+@property (nonatomic, strong) UITextField *authorField;
+@property (nonatomic, strong) UITextField *bundleField;
+@property (nonatomic, strong) UITextField *relPathField;
+@end
+
+@implementation WQPatchEditViewController
+
+- (instancetype)initWithPatch:(WQPatchItem *)patch rule:(nullable WQPatchRuleItem *)rule
+{
+    if ((self = [super initWithStyle:UITableViewStyleInsetGrouped])) {
+        _patch = patch;
+        _rule = rule;
+    }
+    return self;
+}
+
+- (BOOL)singleRule { return self.rule != nil; }
+
+- (void)viewDidLoad
+{
+    [super viewDidLoad];
+    self.title = @"Editar parche";
+    WQApplyScreenBackground(self);
+
+    // X circular arriba a la izquierda, Guardar (pastilla azul) arriba a la derecha.
+    UIButton *closeBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    [closeBtn setImage:[UIImage systemImageNamed:@"xmark"] forState:UIControlStateNormal];
+    closeBtn.tintColor = UIColor.labelColor;
+    closeBtn.backgroundColor = [UIColor.whiteColor colorWithAlphaComponent:0.55];
+    closeBtn.layer.cornerRadius = 17;
+    closeBtn.layer.borderWidth = 0.5;
+    closeBtn.layer.borderColor = [UIColor.whiteColor colorWithAlphaComponent:0.6].CGColor;
+    closeBtn.frame = CGRectMake(0, 0, 34, 34);
+    [closeBtn addTarget:self action:@selector(cancelTapped) forControlEvents:UIControlEventTouchUpInside];
+    closeBtn.accessibilityLabel = @"Cancelar";
+    self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithCustomView:closeBtn];
+
+    UIButtonConfiguration *saveCfg = [UIButtonConfiguration filledButtonConfiguration];
+    saveCfg.title = @"Guardar";
+    saveCfg.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
+    saveCfg.background.backgroundColor = UIColor.systemBlueColor;
+    saveCfg.contentInsets = NSDirectionalEdgeInsetsMake(7, 18, 7, 18);
+    __weak typeof(self) weakSelf = self;
+    UIButton *saveBtn = [UIButton buttonWithConfiguration:saveCfg primaryAction:[UIAction actionWithHandler:^(__kindof UIAction *a) {
+        (void)a;
+        [weakSelf saveTapped];
+    }]];
+    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithCustomView:saveBtn];
+
+    self.nameField = [self fieldWithPlaceholder:@"Nombre del parche" text:self.patch.name];
+    self.authorField = [self fieldWithPlaceholder:@"Autor (opcional)" text:self.patch.author];
+    self.bundleField = [self fieldWithPlaceholder:@"com.dts.freefireth" text:self.rule.bundleID];
+    self.bundleField.autocapitalizationType = UITextAutocapitalizationTypeNone;
+    self.bundleField.autocorrectionType = UITextAutocorrectionTypeNo;
+    self.relPathField = [self fieldWithPlaceholder:@"Documents/…/archivo.bundle" text:self.rule.relativePath];
+    self.relPathField.autocapitalizationType = UITextAutocapitalizationTypeNone;
+    self.relPathField.autocorrectionType = UITextAutocorrectionTypeNo;
+}
+
+- (UITextField *)fieldWithPlaceholder:(NSString *)placeholder text:(nullable NSString *)text
+{
+    UITextField *tf = [[UITextField alloc] initWithFrame:CGRectMake(0, 0, 200, 34)];
+    tf.placeholder = placeholder;
+    tf.text = text;
+    tf.clearButtonMode = UITextFieldViewModeWhileEditing;
+    tf.textAlignment = NSTextAlignmentRight;
+    tf.font = [UIFont systemFontOfSize:17];
+    return tf;
+}
+
+- (void)cancelTapped { [self dismissViewControllerAnimated:YES completion:nil]; }
+
+- (void)alert:(NSString *)title msg:(NSString *)msg {
+    UIAlertController *a = [UIAlertController alertControllerWithTitle:title message:msg preferredStyle:UIAlertControllerStyleAlert];
+    [a addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+    [self presentViewController:a animated:YES completion:nil];
+}
+
+// ---- Tabla: 0 = rutas predefinidas (solo una regla), 1 = el formulario ----
+
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return self.singleRule ? 2 : 1; }
+
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section
+{
+    if (self.singleRule && section == 0) return (NSInteger)WQPatchPresets().count;
+    return self.singleRule ? (NSInteger)WQPatchEditRowCount : 2;   // sin una regla: Nombre y Autor
+}
+
+- (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section
+{
+    return (self.singleRule && section == 0) ? @"Rutas predefinidas" : nil;
+}
+
+- (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section
+{
+    if (self.singleRule && section == 0) return nil;
+    if (!self.singleRule) return @"Este parche tiene varias reglas: solo se pueden editar el nombre y el autor.";
+    return @"La ruta destino debe empezar con Documents/, Library/ o tmp/. "
+            "El archivo se copiará con el nombre del último componente de esa ruta.";
+}
+
+- (UITableViewCell *)tableView:(UITableView *)tableView
+         cellForRowAtIndexPath:(NSIndexPath *)indexPath
+{
+    UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+
+    if (self.singleRule && indexPath.section == 0) {
+        NSDictionary *preset = WQPatchPresets()[(NSUInteger)indexPath.row];
+        UIListContentConfiguration *pc = [UIListContentConfiguration subtitleCellConfiguration];
+        pc.text = preset[@"title"];
+        pc.secondaryText = preset[@"bundleID"];
+        pc.image = [UIImage systemImageNamed:preset[@"symbol"]];
+        pc.imageProperties.tintColor = UIColor.systemBlueColor;
+        cell.contentConfiguration = pc;
+        BOOL selected = [self.bundleField.text isEqualToString:preset[@"bundleID"]]
+                     && [self.relPathField.text isEqualToString:preset[@"path"]];
+        cell.accessoryType = selected ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryNone;
+        return cell;
+    }
+
+    WQPatchEditRow row = self.singleRule ? (WQPatchEditRow)indexPath.row
+                                         : (indexPath.row == 0 ? WQPatchEditRowName : WQPatchEditRowAuthor);
+    switch (row) {
+        case WQPatchEditRowName: {
+            UIListContentConfiguration *c = cell.defaultContentConfiguration;
+            c.text = @"Nombre";
+            cell.contentConfiguration = c;
+            cell.accessoryView = self.nameField;
+            cell.selectionStyle = UITableViewCellSelectionStyleNone;
+            break;
+        }
+        case WQPatchEditRowAuthor: {
+            UIListContentConfiguration *c = cell.defaultContentConfiguration;
+            c.text = @"Autor";
+            cell.contentConfiguration = c;
+            cell.accessoryView = self.authorField;
+            cell.selectionStyle = UITableViewCellSelectionStyleNone;
+            break;
+        }
+        case WQPatchEditRowBundleID: {
+            UIListContentConfiguration *c = cell.defaultContentConfiguration;
+            c.text = @"Bundle ID";
+            cell.contentConfiguration = c;
+            cell.accessoryView = self.bundleField;
+            cell.selectionStyle = UITableViewCellSelectionStyleNone;
+            break;
+        }
+        case WQPatchEditRowTargetPath: {
+            self.relPathField.font = [UIFont systemFontOfSize:14];
+            self.relPathField.textColor = UIColor.secondaryLabelColor;
+            self.relPathField.textAlignment = NSTextAlignmentLeft;
+            UIButton *browseBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+            [browseBtn setTitle:@"Buscar ruta" forState:UIControlStateNormal];
+            browseBtn.titleLabel.font = [UIFont systemFontOfSize:14];
+            [browseBtn addTarget:self action:@selector(browseRoute) forControlEvents:UIControlEventTouchUpInside];
+            [browseBtn sizeToFit];
+            cell.accessoryView = browseBtn;
+            UILabel *lbl = [[UILabel alloc] init];
+            lbl.text = @"Ruta destino";
+            lbl.font = [UIFont systemFontOfSize:17];
+            lbl.translatesAutoresizingMaskIntoConstraints = NO;
+            self.relPathField.translatesAutoresizingMaskIntoConstraints = NO;
+            [cell.contentView addSubview:lbl];
+            [cell.contentView addSubview:self.relPathField];
+            [NSLayoutConstraint activateConstraints:@[
+                [lbl.leadingAnchor constraintEqualToAnchor:cell.contentView.layoutMarginsGuide.leadingAnchor],
+                [lbl.centerYAnchor constraintEqualToAnchor:cell.contentView.centerYAnchor],
+                [self.relPathField.leadingAnchor constraintEqualToAnchor:lbl.trailingAnchor constant:8],
+                [self.relPathField.trailingAnchor constraintEqualToAnchor:cell.contentView.layoutMarginsGuide.trailingAnchor],
+                [self.relPathField.centerYAnchor constraintEqualToAnchor:cell.contentView.centerYAnchor],
+            ]];
+            cell.selectionStyle = UITableViewCellSelectionStyleNone;
+            break;
+        }
+        case WQPatchEditRowFile: {
+            UIListContentConfiguration *c = [UIListContentConfiguration subtitleCellConfiguration];
+            c.text = @"Archivo";
+            c.secondaryText = self.rule.replacementFilename.length ? self.rule.replacementFilename : @"-";
+            c.image = [UIImage systemImageNamed:@"doc.fill"];
+            c.imageProperties.tintColor = UIColor.systemBlueColor;
+            cell.contentConfiguration = c;
+            cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+            break;
+        }
+        case WQPatchEditRowCount: break;
+    }
+    return cell;
+}
+
+- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath
+{
+    [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    if (self.singleRule && indexPath.section == 0) {
+        [self applyPreset:WQPatchPresets()[(NSUInteger)indexPath.row]];
+        return;
+    }
+    if (self.singleRule && (WQPatchEditRow)indexPath.row == WQPatchEditRowFile) {
+        [self alert:@"Archivo del parche"
+                msg:@"El contenido forma parte del paquete .3105 y se mantiene sin cambios al editar el parche."];
+    }
+}
+
+// Rellena bundle ID y ruta de una ruta predefinida (y el nombre si está vacío).
+- (void)applyPreset:(NSDictionary *)preset
+{
+    self.bundleField.text = preset[@"bundleID"];
+    self.relPathField.text = preset[@"path"];
+    if (!self.nameField.text.length) self.nameField.text = preset[@"title"];
+    [self.view endEditing:YES];
+    [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:0] withRowAnimation:UITableViewRowAnimationNone];
+}
+
+// ---- "Buscar ruta": elegir la app y luego el archivo destino en sus datos ----
+
+- (void)browseRoute
+{
+    NSArray<NSString *> *bids = [[WQPatchManager sharedManager] installedAppBundleIdentifiers];
+    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"Apps instaladas" message:nil preferredStyle:UIAlertControllerStyleActionSheet];
+    __weak typeof(self) weakSelf = self;
+    for (NSString *bid in bids) {
+        [sheet addAction:[UIAlertAction actionWithTitle:bid style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+            (void)a;
+            typeof(self) me = weakSelf;
+            if (!me) return;
+            NSString *container = [[WQPatchManager sharedManager] resolveContainerPathForBundleID:bid];
+            if (!container.length) {
+                [me alert:@"No encontrado" msg:@"No se pudo abrir la carpeta de datos de esa app."];
+                return;
+            }
+            WQDirViewController *dir = [[WQDirViewController alloc] initWithPath:container title:bid];
+            dir.patchRoutePickerDelegate = me;
+            dir.navigationItem.prompt = @"Selecciona el archivo destino del parche";
+            [me.navigationController pushViewController:dir animated:YES];
+        }]];
+    }
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Cancelar" style:UIAlertActionStyleCancel handler:nil]];
+    sheet.popoverPresentationController.sourceView = self.view;
+    [self presentViewController:sheet animated:YES completion:nil];
+}
+
+- (void)patchRoutePickerDidSelectPath:(NSString *)relativePath bundleID:(NSString *)bundleID
+{
+    self.relPathField.text = relativePath;
+    if (bundleID.length) self.bundleField.text = bundleID;
+    [self.navigationController popToViewController:self animated:YES];
+    [self.tableView reloadData];
+}
+
+// ---- Guardar ----
+
+- (void)saveTapped
+{
+    NSString *name = [self.nameField.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (!name.length) {
+        [self alert:@"Editar parche" msg:@"El nombre no puede estar vacío."];
+        return;
+    }
+    self.navigationItem.rightBarButtonItem.enabled = NO;
+    NSError *saveErr = nil;
+    BOOL ok = [[WQPatchManager sharedManager] updatePatchWithPackageID:self.patch.packageID
+                                                                  name:name
+                                                                author:self.authorField.text ?: @""
+                                                              bundleID:self.singleRule ? self.bundleField.text : nil
+                                                          relativePath:self.singleRule ? self.relPathField.text : nil
+                                                              password:nil
+                                                                 error:&saveErr];
+    self.navigationItem.rightBarButtonItem.enabled = YES;
+    if (!ok) {
+        [self alert:@"No se pudo guardar" msg:saveErr.localizedDescription ?: @"Error desconocido."];
+        return;
+    }
+    if (self.onSaved) self.onSaved();
+    [self dismissViewControllerAnimated:YES completion:nil];
+}
+
+@end
+
 #pragma mark - Pantalla Principal: Sección "Parches"
 
 @interface WQPatchesViewController () <UIDocumentPickerDelegate>
@@ -1670,48 +1991,13 @@ contextMenuConfigurationForRowAtIndexPath:(NSIndexPath *)indexPath
     BOOL single = rules.count == 1;
     WQPatchRuleItem *rule = rules.firstObject;
 
-    UIAlertController *a = [UIAlertController alertControllerWithTitle:@"Editar parche"
-                                                               message:single ? nil : @"Este parche tiene varias reglas: solo se pueden editar el nombre y el autor."
-                                                        preferredStyle:UIAlertControllerStyleAlert];
-    [a addTextFieldWithConfigurationHandler:^(UITextField *tf) {
-        tf.placeholder = @"Nombre del parche";
-        tf.text = patch.name;
-    }];
-    [a addTextFieldWithConfigurationHandler:^(UITextField *tf) {
-        tf.placeholder = @"Autor (opcional)";
-        tf.text = patch.author;
-    }];
-    if (single) {
-        [a addTextFieldWithConfigurationHandler:^(UITextField *tf) {
-            tf.placeholder = @"Bundle ID";
-            tf.text = rule.bundleID;
-            tf.autocapitalizationType = UITextAutocapitalizationTypeNone;
-            tf.autocorrectionType = UITextAutocorrectionTypeNo;
-        }];
-        [a addTextFieldWithConfigurationHandler:^(UITextField *tf) {
-            tf.placeholder = @"Ruta relativa";
-            tf.text = rule.relativePath;
-            tf.autocapitalizationType = UITextAutocapitalizationTypeNone;
-            tf.autocorrectionType = UITextAutocorrectionTypeNo;
-        }];
-    }
+    // Full-screen editor (like DMFILES' patch form), presented modally.
+    WQPatchEditViewController *editor = [[WQPatchEditViewController alloc] initWithPatch:patch
+                                                                                    rule:single ? rule : nil];
     __weak typeof(self) weakSelf = self;
-    [a addAction:[UIAlertAction actionWithTitle:@"Cancelar" style:UIAlertActionStyleCancel handler:nil]];
-    [a addAction:[UIAlertAction actionWithTitle:@"Guardar" style:UIAlertActionStyleDefault handler:^(UIAlertAction *act) {
-        (void)act;
-        NSArray<UITextField *> *fields = a.textFields;
-        NSError *saveErr = nil;
-        BOOL ok = [[WQPatchManager sharedManager] updatePatchWithPackageID:patch.packageID
-                                                                      name:fields[0].text ?: @""
-                                                                    author:fields[1].text ?: @""
-                                                                  bundleID:single ? fields[2].text : nil
-                                                              relativePath:single ? fields[3].text : nil
-                                                                  password:nil
-                                                                     error:&saveErr];
-        if (!ok) [weakSelf alert:@"No se pudo guardar" msg:saveErr.localizedDescription ?: @"Error desconocido."];
-        [weakSelf reloadPatches];
-    }]];
-    [self presentViewController:a animated:YES completion:nil];
+    editor.onSaved = ^{ [weakSelf reloadPatches]; };
+    UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:editor];
+    [self presentViewController:nav animated:YES completion:nil];
 }
 
 - (void)toggleChanged:(UISwitch *)sender {

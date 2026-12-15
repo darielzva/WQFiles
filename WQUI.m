@@ -1419,14 +1419,18 @@ void wq_prism_install_background(UIViewController *vc)
 
 static NSString *const kWQClassicDesignPref = @"WQClassicDesign";
 
+// The classic design is the only one now: the New Design choice was removed
+// from Settings, so the start screen is always the classic one. (The Prism
+// code stays compiled but unreachable.)
 BOOL wq_prism_enabled(void)
 {
-    return ![NSUserDefaults.standardUserDefaults boolForKey:kWQClassicDesignPref];
+    return NO;
 }
 
 void wq_set_prism_enabled(BOOL enabled)
 {
-    [NSUserDefaults.standardUserDefaults setBool:!enabled forKey:kWQClassicDesignPref];
+    (void)enabled;
+    [NSUserDefaults.standardUserDefaults setBool:YES forKey:kWQClassicDesignPref];
 }
 
 // iPad: busy tab items with their plain titles; one timer animates them all

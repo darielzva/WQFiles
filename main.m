@@ -3657,9 +3657,36 @@ static NSString *wq_sqlite_set_key(NSString *path)
                  @"WQ Files does not follow symbolic links for viewing, sharing or editing. Use Copy Path to open the target explicitly.");
         return;
     }
+    if (self.patchRoutePickerDelegate && !item.isDir && item.isRegular) {
+        // Route picker (the patch editor's "Buscar ruta"): deliver this
+        // file's path inside its app's container instead of opening it.
+        NSString *absPath = item.path;
+        static NSString *const kContainerBase = @"/private/var/mobile/Containers/Data/Application/";
+        NSString *relativePath = nil;
+        NSString *containerBundleID = nil;
+        if ([absPath hasPrefix:kContainerBase]) {
+            NSString *afterBase = [absPath substringFromIndex:kContainerBase.length];
+            NSRange slash = [afterBase rangeOfString:@"/"];
+            if (slash.location != NSNotFound) {
+                NSString *uuid = [afterBase substringToIndex:slash.location];
+                NSString *container = [kContainerBase stringByAppendingString:uuid];
+                relativePath = [afterBase substringFromIndex:slash.location + 1];
+                containerBundleID = wq_bundle_id_for_container(container);
+                if (!([relativePath hasPrefix:@"Documents/"] || [relativePath hasPrefix:@"Library/"] || [relativePath hasPrefix:@"tmp/"]))
+                    relativePath = nil;
+            }
+        }
+        if (relativePath.length) {
+            [self.patchRoutePickerDelegate patchRoutePickerDidSelectPath:relativePath bundleID:containerBundleID ?: @""];
+        } else {
+            wq_alert(self, @"Ruta no válida", @"El archivo debe estar dentro de Documents/, Library/ o tmp/ de los datos de la app.");
+        }
+        return;
+    }
     if (item.isDir) {
         WQDirViewController *dir = [[WQDirViewController alloc] initWithPath:item.path title:item.label ?: item.name];
         dir.readOnly = self.readOnly;
+        dir.patchRoutePickerDelegate = self.patchRoutePickerDelegate;
         next = dir;
     } else {
         if (!item.isRegular) {
@@ -8658,9 +8685,198 @@ static void wq_setup_hotdog_carrier(UIViewController *host, UIView *source, void
 
 @end
 
+#pragma mark - Settings (own screen, from the gear in the top card)
+
+// Settings and Troubleshooting used to be the last two sections of the
+// classic start screen; they are their own screen now, opened from the gear
+// button in the hero card. There is no New Design row any more: the classic
+// design is the only one (see wq_prism_enabled).
+
+@interface WQClassicSettingsViewController : UITableViewController
+@end
+
+@implementation WQClassicSettingsViewController
+
+- (instancetype)init
+{
+    if ((self = [super initWithStyle:UITableViewStyleInsetGrouped])) self.title = WQLocalizedNullable(@"Settings");
+    return self;
+}
+
+- (void)viewDidLoad
+{
+    [super viewDidLoad];
+    dm_style_table(self.tableView);
+}
+
+- (void)viewWillAppear:(BOOL)animated
+{
+    [super viewWillAppear:animated];
+    dm_style_table(self.tableView);
+    [self.tableView reloadData];
+}
+
+// Section 0: Settings (12 rows). Section 1: Troubleshooting.
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 2; }
+
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section
+{
+    if (section == 1) return wq_worse_query_supported_os() ? 3 : 2;   // Access Route, hotd0g Local Setup, Reset Access Cache (worse_query only)
+    return 12;   // row 6: Sharing Password, row 7: Show Folder Sizes, row 8: App Store Icons, rows 9 and 10: Shortcuts, row 11: Appearance
+}
+
+- (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section
+{
+    return section == 1 ? WQLocalized(@"Troubleshooting") : WQLocalized(@"Settings");
+}
+
+- (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section
+{
+    if (section == 1) return wq_troubleshooting_footer();
+    return [NSString stringWithFormat:@"%@\n\n%@",
+            WQLocalized(@"Allow Deleting: when off, nothing can be deleted: no Delete or swipe to delete in folders and backups, no Clear Data in Apps and no cleaning in the Cache Cleaner. Saving, moving and restoring still work.\n\nShow Item Counts: shows how many items each folder holds. Every subfolder has to be listed for this, which slows down folders with many subfolders, especially in other apps' data."),
+            [NSString stringWithFormat:@"%@\n\n%@",
+             WQLocalized(@"Keep Data Before Restore: restoring an app or file backup first backs up what's there now, so a failed restore can be undone. When off, that backup is deleted once the restore succeeded."),
+             [NSString stringWithFormat:@"%@\n\n%@\n\n%@", WQLocalized(@"Reopen Last Folder: WQ Files starts in the folder you were in. Check for Updates: twice a day WQ Files reads the public release list on GitHub and shows a note when a new version is out; nothing about your device is sent."),
+              WQLocalized(@"Sharing Password: a fixed password for Wi-Fi Sharing instead of a new random one each time. It is kept in the keychain."),
+              [NSString stringWithFormat:@"%@\n\n%@\n\n%@", WQLocalized(kWQFolderSizesFooter), WQLocalized(kWQStoreIconsFooter), WQLocalized(kWQShortcutsFooter)]]]];
+}
+
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath
+{
+    UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"r"]
+        ?: [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"r"];
+    UIListContentConfiguration *c = cell.defaultContentConfiguration;
+    cell.accessoryView = nil;
+    cell.selectionStyle = UITableViewCellSelectionStyleDefault;
+    if (indexPath.section == 1 && indexPath.row == 0) {
+        UIListContentConfiguration *v = [UIListContentConfiguration valueCellConfiguration];
+        v.text = WQLocalized(@"Access Route");
+        v.image = [UIImage systemImageNamed:@"arrow.triangle.branch"];
+        v.secondaryText = wq_access_route_name(wq_effective_access_route());
+        cell.contentConfiguration = v;
+        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        return cell;
+    }
+    if (indexPath.section == 1 && indexPath.row == 1) {
+        wq_configure_hotdog_carrier_row(cell);
+        return cell;
+    }
+    if (indexPath.section == 1) {
+        c.text = WQLocalized(@"Reset Access Cache");
+        c.image = [UIImage systemImageNamed:@"arrow.counterclockwise.circle"];
+        cell.contentConfiguration = c;
+        cell.accessoryType = UITableViewCellAccessoryNone;
+        return cell;
+    }
+    if (indexPath.section == 0 && indexPath.row == 6) {
+        UIListContentConfiguration *v = [UIListContentConfiguration valueCellConfiguration];
+        v.text = WQLocalized(@"Sharing Password");
+        v.image = [UIImage systemImageNamed:@"key"];
+        v.secondaryText = WQLocalized(wq_sharing_password() ? @"Fixed" : @"Random each time");
+        cell.contentConfiguration = v;
+        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        return cell;
+    }
+    if (indexPath.section == 0 && indexPath.row == 11) {
+        c.text = WQLocalized(@"Appearance");
+        c.image = [UIImage systemImageNamed:@"paintpalette"];
+        cell.contentConfiguration = c;
+        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        return cell;
+    }
+    if (indexPath.section == 0 && indexPath.row == 3) {
+        UIListContentConfiguration *v = [UIListContentConfiguration valueCellConfiguration];
+        v.text = WQLocalized(@"Language");
+        v.image = [UIImage systemImageNamed:@"globe"];
+        v.secondaryText = wq_language_name(wq_chosen_language());
+        cell.contentConfiguration = v;
+        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        return cell;
+    }
+    if (indexPath.section == 0 && (indexPath.row == 9 || indexPath.row == 10)) {
+        wq_configure_shortcuts_row(cell, c, indexPath.row == 9);
+        return cell;
+    }
+    if (indexPath.section == 0 && indexPath.row == 8) {
+        c.text = WQLocalized(@"App Store Icons");
+        c.image = [UIImage systemImageNamed:@"app.badge"];
+        UISwitch *toggle = [UISwitch new];
+        toggle.on = wq_store_icons_enabled();
+        [toggle addAction:[UIAction actionWithHandler:^(UIAction *action) {
+            wq_set_store_icons_enabled(((UISwitch *)action.sender).isOn);
+        }] forControlEvents:UIControlEventValueChanged];
+        cell.contentConfiguration = c;
+        cell.accessoryType = UITableViewCellAccessoryNone;
+        cell.accessoryView = toggle;
+        cell.selectionStyle = UITableViewCellSelectionStyleNone;
+        return cell;
+    }
+    // Remaining rows (0-2, 4, 5 and 7) are switches; row 3 is Language and
+    // row 6 the Sharing Password (above).
+    cell.accessoryType = UITableViewCellAccessoryNone;
+    NSInteger row = indexPath.row;
+    NSUInteger index = (NSUInteger)(row == 7 ? 5 : row > 3 ? row - 1 : row);
+    c.text = WQLocalized(@[@"Allow Deleting", @"Show Item Counts", @"Keep Data Before Restore", @"Reopen Last Folder", @"Check for Updates", @"Show Folder Sizes"][index]);
+    c.image = [UIImage systemImageNamed:@[@"trash.slash", @"number", @"clock.arrow.circlepath", @"arrow.uturn.forward", @"arrow.down.circle", @"externaldrive"][index]];
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    UISwitch *toggle = [UISwitch new];
+    toggle.on = row == 1 ? wq_show_item_counts() : row == 2 ? wq_keep_before_restore()
+              : row == 4 ? ![defaults boolForKey:kWQReopenOffPref] : row == 5 ? ![defaults boolForKey:kWQUpdateCheckOffPref]
+              : row == 7 ? wq_show_folder_sizes()
+              : wq_deleting_allowed();
+    [toggle addAction:[UIAction actionWithHandler:^(UIAction *action) {
+        BOOL on = ((UISwitch *)action.sender).isOn;
+        if (row == 1) [defaults setBool:on forKey:kWQShowItemCountsPref];
+        else if (row == 7) [defaults setBool:on forKey:kWQShowFolderSizesPref];
+        else if (row == 2) wq_set_keep_before_restore(on);
+        else if (row == 4) { [defaults setBool:!on forKey:kWQReopenOffPref]; if (!on) [defaults removeObjectForKey:kWQLastFolderPref]; }
+        else if (row == 5) [defaults setBool:!on forKey:kWQUpdateCheckOffPref];
+        else wq_set_deleting_allowed(on);
+    }] forControlEvents:UIControlEventValueChanged];
+    cell.contentConfiguration = c;
+    cell.accessoryView = toggle;
+    cell.selectionStyle = UITableViewCellSelectionStyleNone;
+    return cell;
+}
+
+- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath
+{
+    [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    if (indexPath.section == 0 && indexPath.row == 11) {
+        [self.navigationController pushViewController:[DMAppearanceViewController new] animated:YES];
+        return;
+    }
+    if (indexPath.section == 0 && indexPath.row == 3) {
+        [self.navigationController pushViewController:[WQLanguageViewController new] animated:YES];
+        return;
+    }
+    if (indexPath.section == 0 && indexPath.row == 6) {
+        __weak UITableView *table = tableView;
+        wq_edit_sharing_password(self, ^{ [table reloadRowsAtIndexPaths:@[indexPath] withRowAnimation:UITableViewRowAnimationNone]; });
+        return;
+    }
+    if (indexPath.section == 1) {
+        __weak typeof(self) weakSelf = self;
+        if (indexPath.row == 0) {
+            wq_choose_access_route(self, [tableView cellForRowAtIndexPath:indexPath],
+                                   ^{ [weakSelf.tableView reloadRowsAtIndexPaths:@[indexPath] withRowAnimation:UITableViewRowAnimationNone]; });
+        } else if (indexPath.row == 1) {
+            wq_setup_hotdog_carrier(self, [tableView cellForRowAtIndexPath:indexPath],
+                                    ^{ [weakSelf.tableView reloadRowsAtIndexPaths:@[indexPath] withRowAnimation:UITableViewRowAnimationNone]; });
+        } else {
+            wq_confirm_reset_access_cache(self, nil);
+        }
+        return;
+    }
+}
+
+@end
+
 #pragma mark - Classic start screen
 
-// The design from before WQ Prism, kept as a choice in Settings (New Design off).
+// The classic start screen: the only design now (the New Design choice was
+// removed from Settings). Settings opens from the gear in the hero card.
 @interface WQRootViewController : UITableViewController
 @end
 
@@ -8828,7 +9044,7 @@ static UIImage *wq_dm_badge(NSString *symbol, UIColor *color)
     telegram.translatesAutoresizingMaskIntoConstraints = NO;
     [hero addSubview:telegram];
 
-    // Gear, top right: goes to the settings below.
+    // Gear, top right: opens Settings (its own screen).
     UIButtonConfiguration *gearConfig = [UIButtonConfiguration plainButtonConfiguration];
     gearConfig.image = [UIImage systemImageNamed:@"gearshape.fill"
                                withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:17 weight:UIImageSymbolWeightSemibold]];
@@ -8841,8 +9057,8 @@ static UIImage *wq_dm_badge(NSString *symbol, UIColor *color)
     UIButton *gear = [UIButton buttonWithConfiguration:gearConfig primaryAction:[UIAction actionWithHandler:^(UIAction *__unused a) {
         typeof(self) me = weakSelf;
         if (!me) return;
-        [me.tableView scrollToRowAtIndexPath:[NSIndexPath indexPathForRow:0 inSection:(NSInteger)me->_browse.count]
-                            atScrollPosition:UITableViewScrollPositionTop animated:YES];
+        // Settings is its own screen now, not a section of this list.
+        [me.navigationController pushViewController:[WQClassicSettingsViewController new] animated:YES];
     }]];
     gear.accessibilityLabel = WQLocalized(@"Settings");
     gear.translatesAutoresizingMaskIntoConstraints = NO;
@@ -9224,41 +9440,26 @@ static UIImage *wq_dm_badge(NSString *symbol, UIColor *color)
     return footer;
 }
 
-// Sections: the browse groups first, then Settings and Troubleshooting. The
-// code below those two keeps its own numbering (2 and 3).
-- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return (NSInteger)_browse.count + 2; }
+// Sections: only the browse groups. Settings and Troubleshooting moved to
+// WQClassicSettingsViewController, opened from the gear in the top card.
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return (NSInteger)_browse.count; }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section
 {
-    if (section < (NSInteger)_browse.count) return (NSInteger)[_browse[(NSUInteger)section][@"rows"] count];
-    section = section - (NSInteger)_browse.count + 2;
-    if (section == 3) return wq_worse_query_supported_os() ? 3 : 2;   // Access Route, hotd0g Local Setup, Reset Access Cache (worse_query only)
-    return 13;   // row 7: Sharing Password, row 8: Show Folder Sizes, row 9: App Store Icons, rows 10 and 11: Shortcuts, row 12: Appearance
+    return (NSInteger)[_browse[(NSUInteger)section][@"rows"] count];
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section
 {
-    if (section < (NSInteger)_browse.count) return WQLocalized(_browse[(NSUInteger)section][@"title"]);
-    section = section - (NSInteger)_browse.count + 2;
-    return section == 3 ? WQLocalized(@"Troubleshooting") : WQLocalized(@"Settings");
+    return WQLocalized(_browse[(NSUInteger)section][@"title"]);
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section
 {
-    if (section < (NSInteger)_browse.count) {
-        if (section == 0 && wq_unreachable_areas_note()) return wq_unreachable_areas_note();
-        return section == 1
-            ? WQLocalized(@"Overwritten and deleted files are copied to Backups first (also visible in the Files app). Long-press a backup to restore it.")
-            : nil;
-    }
-    section = section - (NSInteger)_browse.count + 2;
-    if (section == 3) return wq_troubleshooting_footer();
-    return [NSString stringWithFormat:@"%@\n\n%@",
-            WQLocalized(@"Allow Deleting: when off, nothing can be deleted: no Delete or swipe to delete in folders and backups, no Clear Data in Apps and no cleaning in the Cache Cleaner. Saving, moving and restoring still work.\n\nShow Item Counts: shows how many items each folder holds. Every subfolder has to be listed for this, which slows down folders with many subfolders, especially in other apps' data."),
-            [NSString stringWithFormat:@"%@\n\n%@", WQLocalized(@"Keep Data Before Restore: restoring an app or file backup first backs up what's there now, so a failed restore can be undone. When off, that backup is deleted once the restore succeeded."),
-             [NSString stringWithFormat:@"%@\n\n%@\n\n%@", WQLocalized(@"Reopen Last Folder: WQ Files starts in the folder you were in. Check for Updates: twice a day WQ Files reads the public release list on GitHub and shows a note when a new version is out; nothing about your device is sent."),
-              WQLocalized(@"Sharing Password: a fixed password for Wi-Fi Sharing instead of a new random one each time. It is kept in the keychain."),
-              [NSString stringWithFormat:@"%@\n\n%@\n\n%@", WQLocalized(kWQFolderSizesFooter), WQLocalized(kWQStoreIconsFooter), WQLocalized(kWQShortcutsFooter)]]]];
+    if (section == 0 && wq_unreachable_areas_note()) return wq_unreachable_areas_note();
+    return section == 1
+        ? WQLocalized(@"Overwritten and deleted files are copied to Backups first (also visible in the Files app). Long-press a backup to restore it.")
+        : nil;
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath
@@ -9276,144 +9477,14 @@ static UIImage *wq_dm_badge(NSString *symbol, UIColor *color)
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         return cell;
     }
-    indexPath = [NSIndexPath indexPathForRow:indexPath.row inSection:indexPath.section - (NSInteger)_browse.count + 2];
-    if (indexPath.section == 3 && indexPath.row == 0) {
-        UIListContentConfiguration *v = [UIListContentConfiguration valueCellConfiguration];
-        v.text = WQLocalized(@"Access Route");
-        v.image = [UIImage systemImageNamed:@"arrow.triangle.branch"];
-        v.secondaryText = wq_access_route_name(wq_effective_access_route());
-        cell.contentConfiguration = v;
-        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
-        return cell;
-    }
-    if (indexPath.section == 3 && indexPath.row == 1) {
-        wq_configure_hotdog_carrier_row(cell);
-        return cell;
-    }
-    if (indexPath.section == 3) {
-        c.text = WQLocalized(@"Reset Access Cache");
-        c.image = [UIImage systemImageNamed:@"arrow.counterclockwise.circle"];
-        cell.contentConfiguration = c;
-        cell.accessoryType = UITableViewCellAccessoryNone;
-        return cell;
-    }
-    if (indexPath.section == 2 && indexPath.row == 7) {
-        UIListContentConfiguration *v = [UIListContentConfiguration valueCellConfiguration];
-        v.text = WQLocalized(@"Sharing Password");
-        v.image = [UIImage systemImageNamed:@"key"];
-        v.secondaryText = WQLocalized(wq_sharing_password() ? @"Fixed" : @"Random each time");
-        cell.contentConfiguration = v;
-        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
-        return cell;
-    }
-    if (indexPath.section == 2 && indexPath.row == 12) {
-        c.text = WQLocalized(@"Appearance");
-        c.image = [UIImage systemImageNamed:@"paintpalette"];
-        cell.contentConfiguration = c;
-        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
-        return cell;
-    }
-    if (indexPath.section == 2 && indexPath.row == 3) {
-        UIListContentConfiguration *v = [UIListContentConfiguration valueCellConfiguration];
-        v.text = WQLocalized(@"Language");
-        v.image = [UIImage systemImageNamed:@"globe"];
-        v.secondaryText = wq_language_name(wq_chosen_language());
-        cell.contentConfiguration = v;
-        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
-        return cell;
-    }
-    if (indexPath.section == 2 && (indexPath.row == 10 || indexPath.row == 11)) {
-        wq_configure_shortcuts_row(cell, c, indexPath.row == 10);
-        return cell;
-    }
-    if (indexPath.section == 2 && indexPath.row == 9) {
-        c.text = WQLocalized(@"App Store Icons");
-        c.image = [UIImage systemImageNamed:@"app.badge"];
-        UISwitch *toggle = [UISwitch new];
-        toggle.on = wq_store_icons_enabled();
-        [toggle addAction:[UIAction actionWithHandler:^(UIAction *action) {
-            wq_set_store_icons_enabled(((UISwitch *)action.sender).isOn);
-        }] forControlEvents:UIControlEventValueChanged];
-        cell.contentConfiguration = c;
-        cell.accessoryType = UITableViewCellAccessoryNone;
-        cell.accessoryView = toggle;
-        cell.selectionStyle = UITableViewCellSelectionStyleNone;
-        return cell;
-    }
-    if (indexPath.section == 2) {
-        cell.accessoryType = UITableViewCellAccessoryNone;
-        NSInteger row = indexPath.row;
-        // Rows 0-2, 4-6 and 8 are switches; row 3 is Language, row 7 Sharing Password (above).
-        NSUInteger index = (NSUInteger)(row == 8 ? 6 : row > 3 ? row - 1 : row);
-        c.text = WQLocalized(@[@"Allow Deleting", @"Show Item Counts", @"Keep Data Before Restore", @"Reopen Last Folder", @"Check for Updates", @"New Design", @"Show Folder Sizes"][index]);
-        c.image = [UIImage systemImageNamed:@[@"trash.slash", @"number", @"clock.arrow.circlepath", @"arrow.uturn.forward", @"arrow.down.circle", @"paintbrush", @"externaldrive"][index]];
-        NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
-        UISwitch *toggle = [UISwitch new];
-        toggle.on = row == 1 ? wq_show_item_counts() : row == 2 ? wq_keep_before_restore()
-                  : row == 4 ? ![defaults boolForKey:kWQReopenOffPref] : row == 5 ? ![defaults boolForKey:kWQUpdateCheckOffPref]
-                  : row == 6 ? wq_prism_enabled()
-                  : row == 8 ? wq_show_folder_sizes()
-                  : wq_deleting_allowed();
-        __weak typeof(self) weakSelf = self;   // the switch lives in a cell this controller owns
-        [toggle addAction:[UIAction actionWithHandler:^(UIAction *action) {
-            BOOL on = ((UISwitch *)action.sender).isOn;
-            if (row == 1) [defaults setBool:on forKey:kWQShowItemCountsPref];
-            else if (row == 8) [defaults setBool:on forKey:kWQShowFolderSizesPref];
-            else if (row == 2) wq_set_keep_before_restore(on);
-            else if (row == 4) { [defaults setBool:!on forKey:kWQReopenOffPref]; if (!on) [defaults removeObjectForKey:kWQLastFolderPref]; }
-            else if (row == 5) [defaults setBool:!on forKey:kWQUpdateCheckOffPref];
-            else if (row == 6) {
-                if (!wq_design_switch_allowed(weakSelf, (UISwitch *)action.sender)) return;
-                wq_set_prism_enabled(on); wq_apply_design();
-            }
-            else wq_set_deleting_allowed(on);
-        }] forControlEvents:UIControlEventValueChanged];
-        cell.contentConfiguration = c;
-        cell.accessoryView = toggle;
-        cell.selectionStyle = UITableViewCellSelectionStyleNone;
-        return cell;
-    }
-    cell.contentConfiguration = c;
-    cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
     return cell;
 }
 
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath
 {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
-    if (indexPath.section < (NSInteger)_browse.count) {
-        NSDictionary *row = [self rowAtIndexPath:indexPath];
-        if (row) [self openRow:row[@"id"]];
-        return;
-    }
-    NSIndexPath *real = indexPath;   // the row on screen; indexPath below uses Settings = 2, Troubleshooting = 3
-    indexPath = [NSIndexPath indexPathForRow:indexPath.row inSection:indexPath.section - (NSInteger)_browse.count + 2];
-    if (indexPath.section == 2 && indexPath.row == 12) {
-        [self.navigationController pushViewController:[DMAppearanceViewController new] animated:YES];
-        return;
-    }
-    if (indexPath.section == 2 && indexPath.row == 3) {
-        [self.navigationController pushViewController:[WQLanguageViewController new] animated:YES];
-        return;
-    }
-    if (indexPath.section == 2 && indexPath.row == 7) {
-        __weak UITableView *table = tableView;
-        wq_edit_sharing_password(self, ^{ [table reloadRowsAtIndexPaths:@[real] withRowAnimation:UITableViewRowAnimationNone]; });
-        return;
-    }
-    if (indexPath.section == 3) {
-        __weak typeof(self) weakSelf = self;
-        if (indexPath.row == 0) {
-            wq_choose_access_route(self, [tableView cellForRowAtIndexPath:real],
-                                   ^{ [weakSelf.tableView reloadRowsAtIndexPaths:@[real] withRowAnimation:UITableViewRowAnimationNone]; });
-        } else if (indexPath.row == 1) {
-            wq_setup_hotdog_carrier(self, [tableView cellForRowAtIndexPath:real],
-                                    ^{ [weakSelf.tableView reloadRowsAtIndexPaths:@[real] withRowAnimation:UITableViewRowAnimationNone]; });
-        } else {
-            wq_confirm_reset_access_cache(self, nil);
-        }
-        return;
-    }
+    NSDictionary *row = [self rowAtIndexPath:indexPath];
+    if (row) [self openRow:row[@"id"]];
 }
 
 - (void)goToPath

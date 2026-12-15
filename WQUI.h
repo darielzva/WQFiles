@@ -108,7 +108,8 @@ void wq_set_favorite(NSString *path, NSString *_Nullable title, BOOL readOnly, B
 // WQ Prism: a soft layered backdrop shared by the redesigned screens.
 UIView *wq_prism_background_view(void);
 void wq_prism_install_background(UIViewController *vc);
-// Settings → New Design: WQ Prism (default) or the classic list design.
+// The classic list design is the only one now (the New Design choice was
+// removed from Settings); these stay for the dormant Prism code paths.
 BOOL wq_prism_enabled(void);
 void wq_set_prism_enabled(BOOL enabled);
 // Settings → Plain Background (issue #56): the WQ Prism screens on a plain
