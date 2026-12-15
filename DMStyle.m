@@ -3,11 +3,13 @@
 //
 
 #import "DMStyle.h"
+#import "WQLocalization.h"
 #import <objc/runtime.h>
 
 static NSString *const kDMThemePref  = @"DMStyleTheme";
 static NSString *const kDMGlassPref  = @"DMStyleGlass";
 static NSString *const kDMAccentPref = @"DMStyleAccent";
+static NSString *const kDMColoredIconsPref = @"DMStyleColoredIcons";
 static const void *kDMGlassCellKey = &kDMGlassCellKey;
 
 #pragma mark - Preferencias
@@ -53,9 +55,16 @@ BOOL dm_glass_enabled(void)
 }
 void dm_set_glass_enabled(BOOL on) { [NSUserDefaults.standardUserDefaults setBool:on forKey:kDMGlassPref]; }
 
+BOOL dm_colored_icons(void)
+{
+    id v = [NSUserDefaults.standardUserDefaults objectForKey:kDMColoredIconsPref];
+    return v ? [v boolValue] : YES;
+}
+void dm_set_colored_icons(BOOL on) { [NSUserDefaults.standardUserDefaults setBool:on forKey:kDMColoredIconsPref]; }
+
 void dm_reset_appearance(void)
 {
-    for (NSString *key in @[kDMThemePref, kDMGlassPref, kDMAccentPref])
+    for (NSString *key in @[kDMThemePref, kDMGlassPref, kDMAccentPref, kDMColoredIconsPref])
         [NSUserDefaults.standardUserDefaults removeObjectForKey:key];
 }
 
@@ -284,6 +293,134 @@ UIImage *dm_telegram_icon(CGFloat side)
     }];
     return [image imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
 }
+
+#pragma mark - Pantalla de Apariencia
+
+@implementation DMAppearanceViewController
+
+- (instancetype)init { return [super initWithStyle:UITableViewStyleInsetGrouped]; }
+
+- (void)viewDidLoad
+{
+    [super viewDidLoad];
+    self.title = WQLocalized(@"Appearance");
+    self.navigationItem.largeTitleDisplayMode = UINavigationItemLargeTitleDisplayModeNever;
+}
+
+- (void)viewWillAppear:(BOOL)animated
+{
+    [super viewWillAppear:animated];
+    dm_style_table(self.tableView);
+    [self.tableView reloadData];
+}
+
+- (void)changed
+{
+    dm_apply_appearance(self.view.window);
+    dm_style_table(self.tableView);
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf.tableView reloadData]; });
+}
+
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 4; }
+
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section
+{
+    static const NSInteger counts[4] = {3, 2, 1, 1};
+    return counts[section];
+}
+
+- (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section
+{
+    if (section == 0) return WQLocalized(@"Theme");
+    if (section == 2) return WQLocalized(@"Accent Color");
+    return nil;
+}
+
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath
+{
+    UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+    dm_style_cell(cell);
+    UIListContentConfiguration *c = cell.defaultContentConfiguration;
+    __weak typeof(self) weakSelf = self;
+    if (indexPath.section == 0) {
+        NSArray<NSString *> *names = @[@"System", @"Light", @"Dark"];
+        NSArray<NSString *> *symbols = @[@"circle.lefthalf.filled", @"sun.max.fill", @"moon.fill"];
+        c.text = WQLocalized(names[(NSUInteger)indexPath.row]);
+        c.image = [UIImage systemImageNamed:symbols[(NSUInteger)indexPath.row]];
+        cell.contentConfiguration = c;
+        cell.accessoryType = (NSInteger)dm_theme() == indexPath.row ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryNone;
+        return cell;
+    }
+    if (indexPath.section == 1) {
+        NSInteger option = indexPath.row;   // 0 vidrio, 1 iconos de color
+        c.text = option == 0 ? WQLocalized(@"Glass Effect") : WQLocalized(@"Colored Icons");
+        c.image = [UIImage systemImageNamed:option == 0 ? @"square.on.square.intersection.dashed" : @"paintpalette.fill"];
+        cell.contentConfiguration = c;
+        cell.selectionStyle = UITableViewCellSelectionStyleNone;
+        UISwitch *toggle = [UISwitch new];
+        toggle.on = option == 0 ? dm_glass_enabled() : dm_colored_icons();
+        [toggle addAction:[UIAction actionWithHandler:^(UIAction *action) {
+            BOOL on = ((UISwitch *)action.sender).on;
+            if (option == 0) dm_set_glass_enabled(on);
+            else dm_set_colored_icons(on);
+            [weakSelf changed];
+        }] forControlEvents:UIControlEventValueChanged];
+        cell.accessoryView = toggle;
+        return cell;
+    }
+    if (indexPath.section == 2) {
+        cell.selectionStyle = UITableViewCellSelectionStyleNone;
+        NSArray<UIColor *> *colors = dm_accent_colors();
+        NSMutableArray<UIButton *> *buttons = [NSMutableArray new];
+        for (NSUInteger i = 0; i < colors.count; i++) {
+            UIButton *button = [UIButton buttonWithType:UIButtonTypeCustom];
+            button.backgroundColor = colors[i];
+            button.layer.cornerRadius = 16;
+            button.tintColor = UIColor.whiteColor;
+            [button.widthAnchor constraintEqualToConstant:32].active = YES;
+            [button.heightAnchor constraintEqualToConstant:32].active = YES;
+            if (i == dm_accent_index()) {
+                button.layer.borderWidth = 3;
+                button.layer.borderColor = UIColor.whiteColor.CGColor;
+                [button setImage:[UIImage systemImageNamed:@"checkmark"
+                                          withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:13 weight:UIImageSymbolWeightBold]]
+                        forState:UIControlStateNormal];
+            }
+            [button addAction:[UIAction actionWithHandler:^(UIAction *__unused a) {
+                dm_set_accent_index(i);
+                [weakSelf changed];
+            }] forControlEvents:UIControlEventTouchUpInside];
+            [buttons addObject:button];
+        }
+        UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:buttons];
+        stack.axis = UILayoutConstraintAxisHorizontal;
+        stack.distribution = UIStackViewDistributionEqualSpacing;
+        stack.translatesAutoresizingMaskIntoConstraints = NO;
+        [cell.contentView addSubview:stack];
+        UILayoutGuide *margins = cell.contentView.layoutMarginsGuide;
+        [NSLayoutConstraint activateConstraints:@[
+            [stack.leadingAnchor constraintEqualToAnchor:margins.leadingAnchor],
+            [stack.trailingAnchor constraintEqualToAnchor:margins.trailingAnchor],
+            [stack.topAnchor constraintEqualToAnchor:cell.contentView.topAnchor constant:14],
+            [stack.bottomAnchor constraintEqualToAnchor:cell.contentView.bottomAnchor constant:-14],
+        ]];
+        return cell;
+    }
+    c.text = WQLocalized(@"Reset Appearance");
+    c.textProperties.color = UIColor.systemRedColor;
+    cell.contentConfiguration = c;
+    return cell;
+}
+
+- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath
+{
+    [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    if (indexPath.section == 0) { dm_set_theme((DMTheme)indexPath.row); [self changed]; }
+    else if (indexPath.section == 3) { dm_reset_appearance(); [self changed]; }
+}
+
+@end
 
 #pragma mark - Marca en textos localizados
 

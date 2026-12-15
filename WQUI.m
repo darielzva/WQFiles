@@ -71,6 +71,8 @@ BOOL wq_tab_bar_covers_prompt(UIViewController *vc)
 
 UIView *wq_device_header(CGFloat width)
 {
+    // Modo clásico (como DMFILES): sin la franja gris con versión y dispositivo.
+    if (!wq_prism_enabled()) return [[UIView alloc] initWithFrame:CGRectMake(0, 0, width, 8)];
     UIView *box = [[UIView alloc] initWithFrame:CGRectMake(0, 0, width, kWQDeviceStripHeight + 16)];
     UILabel *header = [UILabel new];
     header.numberOfLines = 2;

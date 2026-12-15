@@ -2382,7 +2382,7 @@ static void wq_dismiss_hud(UIAlertController *hud, void (^finish)(void))
     // Zero-width spaces after each slash let lines break between components.
     NSString *breakable = [_path stringByReplacingOccurrencesOfString:@"/" withString:@"/\u200B"];
     _pathLabel.text = _scanStatus ? [NSString stringWithFormat:@"%@\n%@", breakable, _scanStatus] : breakable;
-    CGFloat side = 16, top = kWQDeviceStripHeight + 8;
+    CGFloat side = 16, top = (wq_prism_enabled() ? kWQDeviceStripHeight : 0) + 8;
     CGSize fit = [_pathLabel sizeThatFits:CGSizeMake(width - 2 * side, CGFLOAT_MAX)];
     CGFloat height = top + ceil(fit.height) + 10;
     // Loading progress, easier to follow than the small counter text.
@@ -8678,6 +8678,7 @@ static void wq_setup_hotdog_carrier(UIViewController *host, UIView *source, void
     BOOL _healthRetryScheduled;
     NSDictionary *_reopenFolder;   // the last folder, opened once the startup check passed
     NSString *_availableVersion;   // a newer release on GitHub
+    NSArray<NSDictionary *> *_browse;   // DMFILES start screen sections: title, rows (id, title, symbol, color)
 }
 
 - (void)didReceiveMemoryWarning
@@ -8696,9 +8697,297 @@ static void wq_setup_hotdog_carrier(UIViewController *host, UIView *source, void
     return self;
 }
 
+static NSDictionary *wq_row(NSString *rid, NSString *title, NSString *symbol, UIColor *color)
+{
+    return @{@"id": rid, @"title": title, @"symbol": symbol, @"color": color};
+}
+
+// Row or card icon: the row's own color, or the accent color when Colored Icons is off.
+static UIImage *wq_dm_badge(NSString *symbol, UIColor *color)
+{
+    return dm_badge_image(symbol, dm_colored_icons() ? color : dm_accent_color());
+}
+
+// The start screen like DMFILES: App Data, Apps, Patches and the Cache Cleaner
+// are the cards at the top; everything else is grouped below.
 - (void)rebuildLocations
 {
     _locations = wq_container_locations();
+    NSMutableArray *explore = [NSMutableArray new];
+    [explore addObject:wq_row(@"groups", @"App Groups", @"square.stack.3d.up.fill", UIColor.systemIndigoColor)];
+    if (wq_app_bundles_reachable())
+        [explore addObject:wq_row(@"bundles", @"App Bundles", @"app.badge.fill", UIColor.systemTealColor)];
+    [explore addObject:wq_row(@"goto", @"Go to Path…", @"arrow.right.circle.fill", UIColor.systemGrayColor)];
+    [explore addObject:wq_row(@"favorites", @"Favorites", @"star.fill", UIColor.systemYellowColor)];
+    [explore addObject:wq_row(@"recents", @"Recent", @"clock.fill", UIColor.systemBlueColor)];
+
+    NSArray *backups = @[
+        wq_row(@"appbackups", @"App Backups", @"externaldrive.fill.badge.timemachine", UIColor.systemGreenColor),
+        wq_row(@"backups", @"Backups", @"clock.arrow.circlepath", UIColor.systemBlueColor),
+        wq_row(@"deleted", @"Recently Deleted", @"trash.circle.fill", UIColor.systemRedColor),
+    ];
+
+    NSMutableArray *advanced = [NSMutableArray new];
+    [advanced addObject:wq_row(@"ext", @"Extension Data", @"puzzlepiece.extension.fill", UIColor.systemPurpleColor)];
+    [advanced addObject:wq_row(@"daemons", @"Internal Daemons", @"gearshape.2.fill", UIColor.systemGrayColor)];
+    if (wq_system_areas_reachable()) {
+        [advanced addObject:wq_row(@"sysdata", @"System Data", @"cpu.fill", UIColor.systemGrayColor)];
+        [advanced addObject:wq_row(@"sysgroups", @"System Groups", @"lock.square.stack.fill", UIColor.systemGrayColor)];
+    }
+    [advanced addObject:wq_row(@"inspectors", @"Inspectors", @"curlybraces", UIColor.systemMintColor)];
+    [advanced addObject:wq_row(@"notes", @"Release Notes", @"list.bullet.rectangle.fill", UIColor.systemCyanColor)];
+    [advanced addObject:wq_row(@"log", @"Log", @"doc.plaintext.fill", UIColor.systemOrangeColor)];
+
+    _browse = @[@{@"title": @"Explore", @"rows": explore},
+                @{@"title": @"Backups", @"rows": backups},
+                @{@"title": @"Advanced", @"rows": advanced}];
+}
+
+- (NSDictionary *)rowAtIndexPath:(NSIndexPath *)indexPath
+{
+    NSArray *rows = _browse[(NSUInteger)indexPath.section][@"rows"];
+    return (NSUInteger)indexPath.row < rows.count ? rows[(NSUInteger)indexPath.row] : nil;
+}
+
+// The top of the start screen: a hero card in the accent color (with the gear
+// that goes to the settings) and two cards per row for what is used most.
+- (UIView *)homeHeader
+{
+    BOOL glass = dm_glass_enabled();
+    UIColor *accent = dm_accent_color();
+    __weak typeof(self) weakSelf = self;
+    UIView *header = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 320, 400)];
+    NSMutableArray<NSLayoutConstraint *> *constraints = [NSMutableArray new];
+    CGFloat top = 6;
+
+    // ---- Update banner (a newer release on GitHub) ----
+    if (_availableVersion.length) {
+        UIButtonConfiguration *config = [UIButtonConfiguration tintedButtonConfiguration];
+        config.title = WQLocalizedFormat(@"WQ Files %@ is available", _availableVersion);
+        config.image = [UIImage systemImageNamed:@"arrow.down.circle"];
+        config.imagePadding = 8;
+        config.cornerStyle = UIButtonConfigurationCornerStyleLarge;
+        UIButton *banner = [UIButton buttonWithConfiguration:config primaryAction:[UIAction actionWithHandler:^(UIAction *__unused a) {
+            [UIApplication.sharedApplication openURL:[NSURL URLWithString:@"https://github.com/kolbicz/WQFiles/releases/latest"]
+                                             options:@{} completionHandler:nil];
+        }]];
+        banner.translatesAutoresizingMaskIntoConstraints = NO;
+        [header addSubview:banner];
+        [constraints addObjectsFromArray:@[
+            [banner.leadingAnchor constraintEqualToAnchor:header.leadingAnchor constant:16],
+            [banner.trailingAnchor constraintEqualToAnchor:header.trailingAnchor constant:-16],
+            [banner.topAnchor constraintEqualToAnchor:header.topAnchor constant:6],
+            [banner.heightAnchor constraintEqualToConstant:44],
+        ]];
+        top = 6 + 44 + 10;
+    }
+
+    // ---- Hero ----
+    DMHeroView *hero = [DMHeroView new];
+    hero.translatesAutoresizingMaskIntoConstraints = NO;
+
+    UIImageSymbolConfiguration *decorConfig = [UIImageSymbolConfiguration configurationWithPointSize:150 weight:UIImageSymbolWeightBold];
+    UIImageView *decor = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"folder.fill" withConfiguration:decorConfig]];
+    decor.tintColor = [UIColor.whiteColor colorWithAlphaComponent:0.14];
+    decor.contentMode = UIViewContentModeScaleAspectFit;
+    decor.transform = CGAffineTransformMakeRotation(-0.2);
+    decor.translatesAutoresizingMaskIntoConstraints = NO;
+    [hero addSubview:decor];
+
+    UILabel *title = [UILabel new];
+    UIFont *base = [UIFont systemFontOfSize:34 weight:UIFontWeightHeavy];
+    UIFontDescriptor *rounded = [base.fontDescriptor fontDescriptorWithDesign:UIFontDescriptorSystemDesignRounded];
+    title.font = rounded ? [UIFont fontWithDescriptor:rounded size:34] : base;
+    title.text = @"DMFILES";
+    title.textColor = UIColor.whiteColor;
+    title.translatesAutoresizingMaskIntoConstraints = NO;
+    [hero addSubview:title];
+
+    UILabel *device = [UILabel new];
+    device.text = wq_device_line();
+    device.numberOfLines = 2;
+    device.font = [UIFont monospacedSystemFontOfSize:11 weight:UIFontWeightMedium];
+    device.textColor = [UIColor.whiteColor colorWithAlphaComponent:0.85];
+    device.translatesAutoresizingMaskIntoConstraints = NO;
+    [hero addSubview:device];
+
+    UIButtonConfiguration *chip = [UIButtonConfiguration plainButtonConfiguration];
+    chip.image = dm_telegram_icon(18);
+    chip.imagePadding = 6;
+    chip.contentInsets = NSDirectionalEdgeInsetsMake(6, 10, 6, 12);
+    chip.attributedTitle = [[NSAttributedString alloc] initWithString:@"t.me/didierxit7"
+        attributes:@{NSFontAttributeName: [UIFont systemFontOfSize:12 weight:UIFontWeightSemibold],
+                     NSForegroundColorAttributeName: UIColor.whiteColor}];
+    UIBackgroundConfiguration *chipBackground = [UIBackgroundConfiguration clearConfiguration];
+    chipBackground.backgroundColor = [UIColor.whiteColor colorWithAlphaComponent:0.22];
+    chipBackground.cornerRadius = 16;
+    chip.background = chipBackground;
+    UIButton *telegram = [UIButton buttonWithConfiguration:chip primaryAction:[UIAction actionWithHandler:^(UIAction *__unused a) {
+        dm_open_telegram();
+    }]];
+    telegram.translatesAutoresizingMaskIntoConstraints = NO;
+    [hero addSubview:telegram];
+
+    // Gear, top right: goes to the settings below.
+    UIButtonConfiguration *gearConfig = [UIButtonConfiguration plainButtonConfiguration];
+    gearConfig.image = [UIImage systemImageNamed:@"gearshape.fill"
+                               withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:17 weight:UIImageSymbolWeightSemibold]];
+    gearConfig.baseForegroundColor = UIColor.whiteColor;
+    gearConfig.contentInsets = NSDirectionalEdgeInsetsMake(9, 9, 9, 9);
+    UIBackgroundConfiguration *gearBackground = [UIBackgroundConfiguration clearConfiguration];
+    gearBackground.backgroundColor = [UIColor.whiteColor colorWithAlphaComponent:0.22];
+    gearBackground.cornerRadius = 18;
+    gearConfig.background = gearBackground;
+    UIButton *gear = [UIButton buttonWithConfiguration:gearConfig primaryAction:[UIAction actionWithHandler:^(UIAction *__unused a) {
+        typeof(self) me = weakSelf;
+        if (!me) return;
+        [me.tableView scrollToRowAtIndexPath:[NSIndexPath indexPathForRow:0 inSection:(NSInteger)me->_browse.count]
+                            atScrollPosition:UITableViewScrollPositionTop animated:YES];
+    }]];
+    gear.accessibilityLabel = WQLocalized(@"Settings");
+    gear.translatesAutoresizingMaskIntoConstraints = NO;
+    [hero addSubview:gear];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [decor.trailingAnchor constraintEqualToAnchor:hero.trailingAnchor constant:28],
+        [decor.bottomAnchor constraintEqualToAnchor:hero.bottomAnchor constant:34],
+        [decor.widthAnchor constraintEqualToConstant:170],
+        [decor.heightAnchor constraintEqualToConstant:170],
+        [title.leadingAnchor constraintEqualToAnchor:hero.leadingAnchor constant:22],
+        [title.topAnchor constraintEqualToAnchor:hero.topAnchor constant:24],
+        [device.leadingAnchor constraintEqualToAnchor:hero.leadingAnchor constant:22],
+        [device.trailingAnchor constraintEqualToAnchor:hero.trailingAnchor constant:-22],
+        [device.topAnchor constraintEqualToAnchor:title.bottomAnchor constant:4],
+        [telegram.leadingAnchor constraintEqualToAnchor:hero.leadingAnchor constant:18],
+        [telegram.bottomAnchor constraintEqualToAnchor:hero.bottomAnchor constant:-18],
+        [telegram.heightAnchor constraintEqualToConstant:32],
+        [gear.topAnchor constraintEqualToAnchor:hero.topAnchor constant:16],
+        [gear.trailingAnchor constraintEqualToAnchor:hero.trailingAnchor constant:-16],
+        [gear.widthAnchor constraintEqualToConstant:36],
+        [gear.heightAnchor constraintEqualToConstant:36],
+    ]];
+    [header addSubview:hero];
+
+    [constraints addObjectsFromArray:@[
+        [hero.leadingAnchor constraintEqualToAnchor:header.leadingAnchor constant:16],
+        [hero.trailingAnchor constraintEqualToAnchor:header.trailingAnchor constant:-16],
+        [hero.topAnchor constraintEqualToAnchor:header.topAnchor constant:top],
+        [hero.heightAnchor constraintEqualToConstant:176],
+    ]];
+    CGFloat height = top + 176 + 10;
+
+    // ---- Cards (two per row) ----
+    NSArray *tiles = @[
+        @[@"appdata", @"App Data", @"square.grid.2x2.fill", UIColor.systemBlueColor],
+        @[@"apps", @"Apps", @"app.fill", UIColor.systemGreenColor],
+        @[@"patches", @"Parches", @"bandage.fill", UIColor.systemPurpleColor],
+        @[@"cache", @"Cache Cleaner", @"sparkles", UIColor.systemOrangeColor],
+    ];
+    NSMutableArray<UIStackView *> *lines = [NSMutableArray new];
+    for (NSUInteger start = 0; start < tiles.count; start += 2) {
+        NSMutableArray<UIView *> *cells = [NSMutableArray new];
+        for (NSUInteger index = start; index < MIN(start + 2, tiles.count); index++) {
+            NSArray *tile = tiles[index];
+            NSString *rid = tile[0];
+            UIColor *color = dm_colored_icons() ? tile[3] : accent;
+            UIButtonConfiguration *cfg = [UIButtonConfiguration plainButtonConfiguration];
+            cfg.image = wq_dm_badge(tile[2], tile[3]);
+            cfg.imagePlacement = NSDirectionalRectEdgeTop;
+            cfg.imagePadding = 12;
+            cfg.titleAlignment = UIButtonConfigurationTitleAlignmentLeading;
+            cfg.contentInsets = NSDirectionalEdgeInsetsMake(16, 16, 16, 16);
+            cfg.attributedTitle = [[NSAttributedString alloc] initWithString:WQLocalized(tile[1])
+                attributes:@{NSFontAttributeName: [UIFont systemFontOfSize:16 weight:UIFontWeightSemibold],
+                             NSForegroundColorAttributeName: UIColor.labelColor}];
+            UIBackgroundConfiguration *background = [UIBackgroundConfiguration clearConfiguration];
+            background.cornerRadius = 22;
+            if (glass) {
+                background.visualEffect = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThinMaterial];
+                background.backgroundColor = [color colorWithAlphaComponent:0.10];
+                background.strokeColor = [UIColor.whiteColor colorWithAlphaComponent:0.30];
+                background.strokeWidth = 0.5;
+            } else {
+                background.backgroundColor = UIColor.secondarySystemGroupedBackgroundColor;
+            }
+            cfg.background = background;
+            UIButton *button = [UIButton buttonWithConfiguration:cfg primaryAction:[UIAction actionWithHandler:^(UIAction *__unused a) {
+                [weakSelf openRow:rid];
+            }]];
+            button.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeading;
+            button.accessibilityLabel = WQLocalized(tile[1]);
+            [button.heightAnchor constraintEqualToConstant:104].active = YES;
+            [cells addObject:button];
+        }
+        UIStackView *line = [[UIStackView alloc] initWithArrangedSubviews:cells];
+        line.axis = UILayoutConstraintAxisHorizontal;
+        line.distribution = UIStackViewDistributionFillEqually;
+        line.spacing = 12;
+        [lines addObject:line];
+    }
+    UIStackView *grid = [[UIStackView alloc] initWithArrangedSubviews:lines];
+    grid.axis = UILayoutConstraintAxisVertical;
+    grid.spacing = 12;
+    grid.translatesAutoresizingMaskIntoConstraints = NO;
+    [header addSubview:grid];
+    [constraints addObjectsFromArray:@[
+        [grid.leadingAnchor constraintEqualToAnchor:header.leadingAnchor constant:16],
+        [grid.trailingAnchor constraintEqualToAnchor:header.trailingAnchor constant:-16],
+        [grid.topAnchor constraintEqualToAnchor:hero.bottomAnchor constant:14],
+    ]];
+    height += 14 + (CGFloat)lines.count * 104 + (CGFloat)(lines.count - 1) * 12;
+    [NSLayoutConstraint activateConstraints:constraints];
+    header.frame = CGRectMake(0, 0, 320, height);
+    return header;
+}
+
+// The cards and the rows open the same screens.
+- (void)openRow:(NSString *)rid
+{
+    UIViewController *next = nil;
+    NSDictionary *containers = @{@"appdata": @"App Data", @"groups": @"App Groups", @"ext": @"Extension Data",
+                                 @"daemons": @"Internal Daemons", @"bundles": @"App Bundles", @"sysdata": @"System Data"};
+    NSString *containerTitle = containers[rid];
+    if (containerTitle) {
+        for (NSArray *loc in _locations) {
+            if (![loc[0] isEqualToString:containerTitle]) continue;
+            next = [[WQDirViewController alloc] initWithPath:loc[1] title:WQLocalizedNullable(loc[0])];
+            break;
+        }
+    } else if ([rid isEqualToString:@"sysgroups"]) {
+        next = [WQSystemGroupsViewController new];
+    } else if ([rid isEqualToString:@"apps"]) {
+        if (!_apps || _apps.parentViewController) _apps = [WQAppsViewController new];
+        next = _apps;
+    } else if ([rid isEqualToString:@"cache"]) {
+        if (!_cacheCleaner || _cacheCleaner.parentViewController) _cacheCleaner = [WQCacheCleanerViewController new];
+        next = _cacheCleaner;
+    } else if ([rid isEqualToString:@"patches"]) {
+        next = [WQPatchesViewController new];
+    } else if ([rid isEqualToString:@"goto"]) {
+        [self goToPath];
+        return;
+    } else if ([rid isEqualToString:@"appbackups"]) {
+        [NSFileManager.defaultManager createDirectoryAtPath:wq_app_backup_root() withIntermediateDirectories:YES attributes:nil error:nil];
+        next = [[WQDirViewController alloc] initWithPath:wq_app_backup_root() title:WQLocalizedNullable(@"App Backups")];
+    } else if ([rid isEqualToString:@"backups"]) {
+        [NSFileManager.defaultManager createDirectoryAtPath:wq_backup_root() withIntermediateDirectories:YES attributes:nil error:nil];
+        next = [[WQDirViewController alloc] initWithPath:wq_backup_root() title:WQLocalizedNullable(@"Backups")];
+    } else if ([rid isEqualToString:@"deleted"]) {
+        next = [WQRecentlyDeletedViewController new];
+    } else if ([rid isEqualToString:@"favorites"]) {
+        next = [WQFavoritesViewController new];
+    } else if ([rid isEqualToString:@"recents"]) {
+        next = [WQRecentsViewController new];
+    } else if ([rid isEqualToString:@"inspectors"]) {
+        wq_open_inspectors_folder(self.navigationController);
+        return;
+    } else if ([rid isEqualToString:@"notes"]) {
+        wq_open_release_notes(self.navigationController);
+        return;
+    } else if ([rid isEqualToString:@"log"]) {
+        next = [WQLogViewController new];
+    }
+    if (next) [self.navigationController pushViewController:next animated:YES];
 }
 
 - (void)viewDidLoad
@@ -8706,6 +8995,7 @@ static void wq_setup_hotdog_carrier(UIViewController *host, UIView *source, void
     [super viewDidLoad];
     self.navigationController.navigationBar.prefersLargeTitles = YES;
     self.navigationItem.leftBarButtonItem = wq_recent_bar_button(self);
+    self.tableView.tableHeaderView = [self homeHeader];
     self.tableView.tableFooterView = [self authorFooter];
     dispatch_async(wq_io(), ^{
         NSString *recovery = wq_recover_interrupted_restore();
@@ -8721,9 +9011,31 @@ static void wq_setup_hotdog_carrier(UIViewController *host, UIView *source, void
 - (void)viewWillAppear:(BOOL)animated
 {
     [super viewWillAppear:animated];
-    // The Language row shows the choice made in the language list.
-    if (self.isViewLoaded && self.tableView.numberOfSections > 2)
-        [self.tableView reloadRowsAtIndexPaths:@[[NSIndexPath indexPathForRow:3 inSection:2]] withRowAnimation:UITableViewRowAnimationNone];
+    // Theme, accent color and glass come from Settings → Appearance; the
+    // Language row shows the choice made in the language list.
+    dm_apply_appearance(self.view.window);
+    dm_style_table(self.tableView);
+    self.tableView.tableHeaderView = [self homeHeader];
+    [self rebuildLocations];
+    [self.tableView reloadData];
+    // The hero card is the title; the other screens get their bar back.
+    [self.navigationController setNavigationBarHidden:YES animated:animated];
+}
+
+- (void)viewWillDisappear:(BOOL)animated
+{
+    [super viewWillDisappear:animated];
+    [self.navigationController setNavigationBarHidden:NO animated:animated];
+}
+
+- (void)viewDidLayoutSubviews
+{
+    [super viewDidLayoutSubviews];
+    UIView *header = self.tableView.tableHeaderView;
+    if (header && fabs(header.frame.size.width - self.tableView.bounds.size.width) > 0.5) {
+        header.frame = CGRectMake(0, 0, self.tableView.bounds.size.width, header.frame.size.height);
+        self.tableView.tableHeaderView = header;
+    }
 }
 
 // The startup check (WQHealth), once the start screen is on screen: it runs
@@ -8809,21 +9121,7 @@ static void wq_setup_hotdog_carrier(UIViewController *host, UIView *source, void
 {
     if ([_availableVersion isEqualToString:version]) return;
     _availableVersion = version;
-    UIButtonConfiguration *config = [UIButtonConfiguration tintedButtonConfiguration];
-    config.title = WQLocalizedFormat(@"WQ Files %@ is available", version);
-    config.image = [UIImage systemImageNamed:@"arrow.down.circle"];
-    config.imagePadding = 8;
-    config.cornerStyle = UIButtonConfigurationCornerStyleLarge;
-    UIButton *button = [UIButton buttonWithConfiguration:config primaryAction:[UIAction actionWithHandler:^(UIAction *__unused a) {
-        [UIApplication.sharedApplication openURL:[NSURL URLWithString:@"https://github.com/kolbicz/WQFiles/releases/latest"]
-                                         options:@{} completionHandler:nil];
-    }]];
-    CGFloat width = self.tableView.bounds.size.width ?: self.view.bounds.size.width;
-    UIView *box = [[UIView alloc] initWithFrame:CGRectMake(0, 0, width, 60)];
-    button.frame = CGRectMake(16, 8, width - 32, 44);
-    button.autoresizingMask = UIViewAutoresizingFlexibleWidth;
-    [box addSubview:button];
-    self.tableView.tableHeaderView = box;
+    self.tableView.tableHeaderView = [self homeHeader];
 }
 
 // Idle: the start screen is the visible screen, the app is active and
@@ -8926,37 +9224,41 @@ static void wq_setup_hotdog_carrier(UIViewController *host, UIView *source, void
     return footer;
 }
 
-- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 4; }
+// Sections: the browse groups first, then Settings and Troubleshooting. The
+// code below those two keeps its own numbering (2 and 3).
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return (NSInteger)_browse.count + 2; }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section
 {
-    // System Groups is the extra last row, on iOS 27 only.
+    if (section < (NSInteger)_browse.count) return (NSInteger)[_browse[(NSUInteger)section][@"rows"] count];
+    section = section - (NSInteger)_browse.count + 2;
     if (section == 3) return wq_worse_query_supported_os() ? 3 : 2;   // Access Route, hotd0g Local Setup, Reset Access Cache (worse_query only)
-    if (section == 2) return 12;   // row 7: Sharing Password, row 8: Show Folder Sizes, row 9: App Store Icons, rows 10 and 11: Shortcuts read and change
-    return section == 0 ? (NSInteger)_locations.count + (wq_system_areas_reachable() ? 1 : 0) : 12;   // row 10: Release Notes
+    return 13;   // row 7: Sharing Password, row 8: Show Folder Sizes, row 9: App Store Icons, rows 10 and 11: Shortcuts, row 12: Appearance
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section
 {
-    if (section == 3) return WQLocalized(@"Troubleshooting");
-    return section == 0 ? WQLocalized(@"Containers") : section == 1 ? WQLocalized(@"Tools") : WQLocalized(@"Settings");
+    if (section < (NSInteger)_browse.count) return WQLocalized(_browse[(NSUInteger)section][@"title"]);
+    section = section - (NSInteger)_browse.count + 2;
+    return section == 3 ? WQLocalized(@"Troubleshooting") : WQLocalized(@"Settings");
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section
 {
+    if (section < (NSInteger)_browse.count) {
+        if (section == 0 && wq_unreachable_areas_note()) return wq_unreachable_areas_note();
+        return section == 1
+            ? WQLocalized(@"Overwritten and deleted files are copied to Backups first (also visible in the Files app). Long-press a backup to restore it.")
+            : nil;
+    }
+    section = section - (NSInteger)_browse.count + 2;
     if (section == 3) return wq_troubleshooting_footer();
-    if (section == 0 && wq_unreachable_areas_note())
-        return wq_unreachable_areas_note();
-    if (section == 2)
-        return [NSString stringWithFormat:@"%@\n\n%@",
-                WQLocalized(@"Allow Deleting: when off, nothing can be deleted: no Delete or swipe to delete in folders and backups, no Clear Data in Apps and no cleaning in the Cache Cleaner. Saving, moving and restoring still work.\n\nShow Item Counts: shows how many items each folder holds. Every subfolder has to be listed for this, which slows down folders with many subfolders, especially in other apps' data."),
-                [NSString stringWithFormat:@"%@\n\n%@", WQLocalized(@"Keep Data Before Restore: restoring an app or file backup first backs up what's there now, so a failed restore can be undone. When off, that backup is deleted once the restore succeeded."),
-                 [NSString stringWithFormat:@"%@\n\n%@\n\n%@", WQLocalized(@"Reopen Last Folder: WQ Files starts in the folder you were in. Check for Updates: twice a day WQ Files reads the public release list on GitHub and shows a note when a new version is out; nothing about your device is sent."),
-                  WQLocalized(@"Sharing Password: a fixed password for Wi-Fi Sharing instead of a new random one each time. It is kept in the keychain."),
-                  [NSString stringWithFormat:@"%@\n\n%@\n\n%@", WQLocalized(kWQFolderSizesFooter), WQLocalized(kWQStoreIconsFooter), WQLocalized(kWQShortcutsFooter)]]]];
-    return section == 1
-        ? WQLocalized(@"Overwritten and deleted files are copied to Backups first (also visible in the Files app). Long-press a backup to restore it.")
-        : nil;
+    return [NSString stringWithFormat:@"%@\n\n%@",
+            WQLocalized(@"Allow Deleting: when off, nothing can be deleted: no Delete or swipe to delete in folders and backups, no Clear Data in Apps and no cleaning in the Cache Cleaner. Saving, moving and restoring still work.\n\nShow Item Counts: shows how many items each folder holds. Every subfolder has to be listed for this, which slows down folders with many subfolders, especially in other apps' data."),
+            [NSString stringWithFormat:@"%@\n\n%@", WQLocalized(@"Keep Data Before Restore: restoring an app or file backup first backs up what's there now, so a failed restore can be undone. When off, that backup is deleted once the restore succeeded."),
+             [NSString stringWithFormat:@"%@\n\n%@\n\n%@", WQLocalized(@"Reopen Last Folder: WQ Files starts in the folder you were in. Check for Updates: twice a day WQ Files reads the public release list on GitHub and shows a note when a new version is out; nothing about your device is sent."),
+              WQLocalized(@"Sharing Password: a fixed password for Wi-Fi Sharing instead of a new random one each time. It is kept in the keychain."),
+              [NSString stringWithFormat:@"%@\n\n%@\n\n%@", WQLocalized(kWQFolderSizesFooter), WQLocalized(kWQStoreIconsFooter), WQLocalized(kWQShortcutsFooter)]]]];
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath
@@ -8966,6 +9268,15 @@ static void wq_setup_hotdog_carrier(UIViewController *host, UIView *source, void
     UIListContentConfiguration *c = cell.defaultContentConfiguration;
     cell.accessoryView = nil;
     cell.selectionStyle = UITableViewCellSelectionStyleDefault;
+    if (indexPath.section < (NSInteger)_browse.count) {
+        NSDictionary *row = [self rowAtIndexPath:indexPath];
+        c.text = WQLocalizedNullable(row[@"title"]);
+        c.image = wq_dm_badge(row[@"symbol"], row[@"color"]);
+        cell.contentConfiguration = c;
+        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        return cell;
+    }
+    indexPath = [NSIndexPath indexPathForRow:indexPath.row inSection:indexPath.section - (NSInteger)_browse.count + 2];
     if (indexPath.section == 3 && indexPath.row == 0) {
         UIListContentConfiguration *v = [UIListContentConfiguration valueCellConfiguration];
         v.text = WQLocalized(@"Access Route");
@@ -8992,6 +9303,13 @@ static void wq_setup_hotdog_carrier(UIViewController *host, UIView *source, void
         v.image = [UIImage systemImageNamed:@"key"];
         v.secondaryText = WQLocalized(wq_sharing_password() ? @"Fixed" : @"Random each time");
         cell.contentConfiguration = v;
+        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        return cell;
+    }
+    if (indexPath.section == 2 && indexPath.row == 12) {
+        c.text = WQLocalized(@"Appearance");
+        c.image = [UIImage systemImageNamed:@"paintpalette"];
+        cell.contentConfiguration = c;
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         return cell;
     }
@@ -9055,24 +9373,6 @@ static void wq_setup_hotdog_carrier(UIViewController *host, UIView *source, void
         cell.selectionStyle = UITableViewCellSelectionStyleNone;
         return cell;
     }
-    if (indexPath.section == 0) {
-        if ((NSUInteger)indexPath.row < _locations.count) {
-            NSArray *loc = _locations[(NSUInteger)indexPath.row];
-            c.text = WQLocalizedNullable(loc[0]);
-            c.image = [UIImage systemImageNamed:loc[2]];
-        } else {
-            c.text = WQLocalizedNullable(@"System Groups");
-            c.image = [UIImage systemImageNamed:@"lock.square.stack"];
-        }
-    } else {
-        NSArray *tools = @[@[@"Apps", @"square.grid.3x3"], @[@"Cache Cleaner", @"trash"], @[@"Go to Path…", @"arrow.right.circle"],
-                           @[@"App Backups", @"clock.arrow.circlepath"], @[@"Backups", @"clock.arrow.circlepath"],
-                           @[@"Recently Deleted", @"trash.circle"], @[@"Log", @"doc.plaintext"], @[@"Favorites", @"star"],
-                           @[@"Recent", @"clock"], @[@"Inspectors", @"curlybraces"],
-                           @[@"Release Notes", @"list.bullet.rectangle"], @[@"Parches", @"doc.badge.gearshape"]];
-        c.text = WQLocalizedNullable(tools[(NSUInteger)indexPath.row][0]);
-        c.image = [UIImage systemImageNamed:tools[(NSUInteger)indexPath.row][1]];
-    }
     cell.contentConfiguration = c;
     cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
     return cell;
@@ -9081,70 +9381,39 @@ static void wq_setup_hotdog_carrier(UIViewController *host, UIView *source, void
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath
 {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    if (indexPath.section < (NSInteger)_browse.count) {
+        NSDictionary *row = [self rowAtIndexPath:indexPath];
+        if (row) [self openRow:row[@"id"]];
+        return;
+    }
+    NSIndexPath *real = indexPath;   // the row on screen; indexPath below uses Settings = 2, Troubleshooting = 3
+    indexPath = [NSIndexPath indexPathForRow:indexPath.row inSection:indexPath.section - (NSInteger)_browse.count + 2];
+    if (indexPath.section == 2 && indexPath.row == 12) {
+        [self.navigationController pushViewController:[DMAppearanceViewController new] animated:YES];
+        return;
+    }
     if (indexPath.section == 2 && indexPath.row == 3) {
         [self.navigationController pushViewController:[WQLanguageViewController new] animated:YES];
         return;
     }
     if (indexPath.section == 2 && indexPath.row == 7) {
         __weak UITableView *table = tableView;
-        wq_edit_sharing_password(self, ^{ [table reloadRowsAtIndexPaths:@[indexPath] withRowAnimation:UITableViewRowAnimationNone]; });
+        wq_edit_sharing_password(self, ^{ [table reloadRowsAtIndexPaths:@[real] withRowAnimation:UITableViewRowAnimationNone]; });
         return;
     }
     if (indexPath.section == 3) {
         __weak typeof(self) weakSelf = self;
         if (indexPath.row == 0) {
-            wq_choose_access_route(self, [tableView cellForRowAtIndexPath:indexPath],
-                                   ^{ [weakSelf.tableView reloadRowsAtIndexPaths:@[indexPath] withRowAnimation:UITableViewRowAnimationNone]; });
+            wq_choose_access_route(self, [tableView cellForRowAtIndexPath:real],
+                                   ^{ [weakSelf.tableView reloadRowsAtIndexPaths:@[real] withRowAnimation:UITableViewRowAnimationNone]; });
         } else if (indexPath.row == 1) {
-            wq_setup_hotdog_carrier(self, [tableView cellForRowAtIndexPath:indexPath],
-                                    ^{ [weakSelf.tableView reloadRowsAtIndexPaths:@[indexPath] withRowAnimation:UITableViewRowAnimationNone]; });
+            wq_setup_hotdog_carrier(self, [tableView cellForRowAtIndexPath:real],
+                                    ^{ [weakSelf.tableView reloadRowsAtIndexPaths:@[real] withRowAnimation:UITableViewRowAnimationNone]; });
         } else {
             wq_confirm_reset_access_cache(self, nil);
         }
         return;
     }
-    if (indexPath.section == 2) return;
-    UIViewController *next = nil;
-    if (indexPath.section == 0) {
-        if ((NSUInteger)indexPath.row < _locations.count) {
-            NSArray *loc = _locations[(NSUInteger)indexPath.row];
-            next = [[WQDirViewController alloc] initWithPath:loc[1] title:WQLocalizedNullable(loc[0])];
-        } else {
-            next = [WQSystemGroupsViewController new];
-        }
-    } else if (indexPath.row == 0) {
-        if (!_apps || _apps.parentViewController) _apps = [WQAppsViewController new];
-        next = _apps;
-    } else if (indexPath.row == 1) {
-        if (!_cacheCleaner || _cacheCleaner.parentViewController) _cacheCleaner = [WQCacheCleanerViewController new];
-        next = _cacheCleaner;
-    } else if (indexPath.row == 2) {
-        [self goToPath];
-        return;
-    } else if (indexPath.row == 3) {
-        [NSFileManager.defaultManager createDirectoryAtPath:wq_app_backup_root() withIntermediateDirectories:YES attributes:nil error:nil];
-        next = [[WQDirViewController alloc] initWithPath:wq_app_backup_root() title:WQLocalizedNullable(@"App Backups")];
-    } else if (indexPath.row == 4) {
-        [NSFileManager.defaultManager createDirectoryAtPath:wq_backup_root() withIntermediateDirectories:YES attributes:nil error:nil];
-        next = [[WQDirViewController alloc] initWithPath:wq_backup_root() title:WQLocalizedNullable(@"Backups")];
-    } else if (indexPath.row == 5) {
-        next = [WQRecentlyDeletedViewController new];
-    } else if (indexPath.row == 7) {
-        next = [WQFavoritesViewController new];
-    } else if (indexPath.row == 8) {
-        next = [WQRecentsViewController new];
-    } else if (indexPath.row == 9) {
-        wq_open_inspectors_folder(self.navigationController);
-        return;
-    } else if (indexPath.row == 10) {
-        wq_open_release_notes(self.navigationController);
-        return;
-    } else if (indexPath.row == 11) {
-        next = [WQPatchesViewController new];
-    } else {
-        next = [WQLogViewController new];
-    }
-    [self.navigationController pushViewController:next animated:YES];
 }
 
 - (void)goToPath

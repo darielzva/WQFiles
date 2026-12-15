@@ -1387,3 +1387,13 @@
 "the file changed while it was playing" = "the file changed while it was playing";
 "the file is shorter than when it was opened" = "the file is shorter than when it was opened";
 "Locations" = "Locations";
+
+"Appearance" = "Appearance";
+"Glass Effect" = "Glass Effect";
+"Colored Icons" = "Colored Icons";
+"Accent Color" = "Accent Color";
+"Reset Appearance" = "Reset Appearance";
+"Light" = "Light";
+"Dark" = "Dark";
+"Explore" = "Explore";
+"Advanced" = "Advanced";

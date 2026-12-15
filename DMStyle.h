@@ -19,6 +19,9 @@ DMTheme dm_theme(void);
 void dm_set_theme(DMTheme theme);
 BOOL dm_glass_enabled(void);
 void dm_set_glass_enabled(BOOL on);
+/// Iconos con su propio color; apagado = todos usan el acento.
+BOOL dm_colored_icons(void);
+void dm_set_colored_icons(BOOL on);
 void dm_reset_appearance(void);
 
 /// Aplica tema y acento a todas las ventanas. Llamar tras makeKeyAndVisible.
@@ -36,6 +39,10 @@ void dm_open_telegram(void);
 
 /// Tarjeta hero: degradado del acento, esquina 28.
 @interface DMHeroView : UIView
+@end
+
+/// Ajustes > Apariencia: tema, vidrio, iconos de color, color de acento.
+@interface DMAppearanceViewController : UITableViewController
 @end
 
 NS_ASSUME_NONNULL_END
