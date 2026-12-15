@@ -1170,6 +1170,46 @@ static NSString * _Nullable WQCanonicalRelativePath(NSString *raw) {
 @property (nonatomic, strong) NSArray<WQPatchItem *> *patches;
 @end
 
+#pragma mark - Helpers visuales (iOS 15 - iOS 27.3 Glass / Normal)
+
+static BOOL WQUseGlassStyle(void) {
+    if (@available(iOS 26.0, *)) {
+        return wq_prism_enabled();
+    }
+    return NO;
+}
+
+static void WQApplyScreenBackground(UITableViewController *vc) {
+    if (WQUseGlassStyle()) {
+        wq_prism_install_background(vc);
+        vc.tableView.backgroundColor = [UIColor clearColor];
+    } else {
+        vc.tableView.backgroundColor = [UIColor systemGroupedBackgroundColor];
+    }
+}
+
+static void WQStyleCardContainer(UIView *card, CGFloat radius) {
+    card.layer.cornerRadius = radius;
+    card.clipsToBounds = YES;
+    if (WQUseGlassStyle()) {
+        card.backgroundColor = [[UIColor whiteColor] colorWithAlphaComponent:0.55];
+        card.layer.borderWidth = 0.8;
+        card.layer.borderColor = [[UIColor whiteColor] colorWithAlphaComponent:0.75].CGColor;
+        UIVisualEffectView *blur = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterial]];
+        blur.frame = card.bounds;
+        blur.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        blur.userInteractionEnabled = NO;
+        [card insertSubview:blur atIndex:0];
+    } else {
+        card.backgroundColor = [UIColor secondarySystemGroupedBackgroundColor];
+        card.layer.borderWidth = 0.0;
+    }
+}
+
+@interface WQPatchesViewController () <UIDocumentPickerDelegate>
+@property (nonatomic, strong) NSArray<WQPatchItem *> *patches;
+@end
+
 @implementation WQPatchesViewController
 
 - (instancetype)init {
@@ -1178,14 +1218,17 @@ static NSString * _Nullable WQCanonicalRelativePath(NSString *raw) {
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"Parches";
+    self.title = @"Patches";
+    WQApplyScreenBackground(self);
+    self.tableView.separatorStyle = UITableViewCellSeparatorStyleNone;
 
     __weak typeof(self) weakSelf = self;
     UIMenu *menu = [UIMenu menuWithTitle:@"" children:@[
-        [UIAction actionWithTitle:@"Importar archivo .3105"
+        [UIAction actionWithTitle:@"Importar parche (.3105)"
                             image:[UIImage systemImageNamed:@"square.and.arrow.down"]
                        identifier:nil
                           handler:^(__kindof UIAction *action) {
+            (void)action;
             NSMutableArray<UTType *> *types = [NSMutableArray arrayWithObjects:UTTypeData, UTTypeItem, UTTypePackage, nil];
             UTType *ext3105 = [UTType typeWithFilenameExtension:@"3105"];
             if (ext3105) [types addObject:ext3105];
@@ -1198,10 +1241,11 @@ static NSString * _Nullable WQCanonicalRelativePath(NSString *raw) {
             picker.delegate = weakSelf;
             [weakSelf presentViewController:picker animated:YES completion:nil];
         }],
-        [UIAction actionWithTitle:@"Crear parche .3105"
-                            image:[UIImage systemImageNamed:@"plus.square"]
+        [UIAction actionWithTitle:@"Crear parche"
+                            image:[UIImage systemImageNamed:@"plus.circle.fill"]
                        identifier:nil
                           handler:^(__kindof UIAction *action) {
+            (void)action;
             WQCreatePatchViewController *creator = [[WQCreatePatchViewController alloc] init];
             creator.onCreated = ^{ [weakSelf reloadPatches]; };
             UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:creator];
@@ -1226,6 +1270,7 @@ static NSString * _Nullable WQCanonicalRelativePath(NSString *raw) {
 }
 
 - (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
+    (void)controller;
     NSURL *url = urls.firstObject;
     if (!url) return;
 
@@ -1234,6 +1279,9 @@ static NSString * _Nullable WQCanonicalRelativePath(NSString *raw) {
         WQPatchItem *item = [[WQPatchManager sharedManager] importPatchFromURL:url password:nil error:&err];
         if (item) {
             [self reloadPatches];
+            NSString *bid = item.bundleIdentifiers.firstObject ?: @"";
+            NSString *msg = bid.length ? [NSString stringWithFormat:@"%@ (%@)", item.name, bid] : item.name;
+            [self alert:@"Parche 3105 importado" msg:msg];
         } else {
             NSData *raw = [NSData dataWithContentsOfURL:url];
             NSString *extra = [NSString stringWithFormat:@"\n(%lu bytes)", (unsigned long)raw.length];
@@ -1244,145 +1292,110 @@ static NSString * _Nullable WQCanonicalRelativePath(NSString *raw) {
 }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    return self.patches.count > 0 ? self.patches.count : 1;
+    (void)tableView; (void)section;
+    return self.patches.count > 0 ? (NSInteger)self.patches.count : 1;
+}
+
+- (CGFloat)tableView:(UITableView *)tableView heightForRowAtIndexPath:(NSIndexPath *)indexPath {
+    (void)tableView; (void)indexPath;
+    return self.patches.count > 0 ? 96.0 : 110.0;
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+    cell.backgroundColor = [UIColor clearColor];
+    cell.selectionStyle = UITableViewCellSelectionStyleNone;
+
     if (self.patches.count == 0) {
-        UITableViewCell *empty = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
-        empty.textLabel.text = @"Sin parches .3105";
-        empty.detailTextLabel.text = @"Pulsa + arriba para importar o crear uno";
-        empty.textLabel.textColor = [UIColor secondaryLabelColor];
-        empty.selectionStyle = UITableViewCellSelectionStyleNone;
-        return empty;
+        UILabel *empty = [[UILabel alloc] initWithFrame:CGRectMake(20, 12, tableView.bounds.size.width - 40, 80)];
+        empty.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+        empty.numberOfLines = 0;
+        empty.text = @"Sin parches. Toca + → \"Importar parche (.3105)\" para añadir uno, o \"Crear parche\" para construirlo paso a paso.";
+        empty.font = [UIFont systemFontOfSize:15 weight:UIFontWeightRegular];
+        empty.textColor = [UIColor secondaryLabelColor];
+        [cell.contentView addSubview:empty];
+        return cell;
     }
 
-    WQPatchItem *patch = self.patches[indexPath.row];
-    UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
+    WQPatchItem *patch = self.patches[(NSUInteger)indexPath.row];
+    UIView *card = [[UIView alloc] initWithFrame:CGRectMake(16, 6, tableView.bounds.size.width - 32, 84)];
+    card.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    WQStyleCardContainer(card, 20.0);
+    [cell.contentView addSubview:card];
+
+    // Icono curita (bandage.fill) azul al activar, gris al desactivar
+    UIImageView *iconView = [[UIImageView alloc] initWithFrame:CGRectMake(16, 30, 24, 24)];
+    iconView.image = [UIImage systemImageNamed:@"bandage.fill"];
+    iconView.contentMode = UIViewContentModeScaleAspectFit;
+    iconView.tintColor = patch.isApplied
+        ? [UIColor colorWithRed:0.114 green:0.388 blue:0.929 alpha:1.0] // #1D63ED
+        : [UIColor systemGrayColor];
+    [card addSubview:iconView];
 
     NSString *lock = (patch.isPasswordProtected && !patch.isUnlocked) ? @"🔒 " : @"";
-    cell.textLabel.text = [NSString stringWithFormat:@"%@%@", lock, patch.name];
-    cell.textLabel.font = [UIFont systemFontOfSize:16 weight:UIFontWeightSemibold];
+    UILabel *titleLbl = [[UILabel alloc] initWithFrame:CGRectMake(52, 14, card.bounds.size.width - 122, 22)];
+    titleLbl.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    titleLbl.text = [NSString stringWithFormat:@"%@%@", lock, patch.name];
+    titleLbl.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
+    titleLbl.textColor = [UIColor labelColor];
+    [card addSubview:titleLbl];
 
-    NSString *target = patch.bundleIdentifiers.firstObject ?: @"Toca para ver contenido";
-    NSString *countStr = patch.rulesCount > 0 ? [NSString stringWithFormat:@" · %ld reg.", (long)patch.rulesCount] : @"";
-    cell.detailTextLabel.text = [NSString stringWithFormat:@"%@%@", target, countStr];
-    cell.detailTextLabel.textColor = [UIColor secondaryLabelColor];
+    NSString *target = patch.bundleIdentifiers.firstObject ?: @"Sin Bundle ID";
+    NSInteger count = MAX((NSInteger)patch.rulesCount, 1);
+    UILabel *subLbl = [[UILabel alloc] initWithFrame:CGRectMake(52, 37, card.bounds.size.width - 122, 36)];
+    subLbl.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    subLbl.numberOfLines = 2;
+    subLbl.text = [NSString stringWithFormat:@"%ld %@ ·\n%@", (long)count, count == 1 ? @"archivo" : @"archivos", target];
+    subLbl.font = [UIFont systemFontOfSize:13 weight:UIFontWeightRegular];
+    subLbl.textColor = [UIColor secondaryLabelColor];
+    [card addSubview:subLbl];
 
     UISwitch *toggle = [[UISwitch alloc] init];
     toggle.on = patch.isApplied;
     toggle.tag = indexPath.row;
+    toggle.frame = CGRectMake(card.bounds.size.width - toggle.bounds.size.width - 16,
+                              (card.bounds.size.height - toggle.bounds.size.height) / 2.0,
+                              toggle.bounds.size.width,
+                              toggle.bounds.size.height);
+    toggle.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin;
     [toggle addTarget:self action:@selector(toggleChanged:) forControlEvents:UIControlEventValueChanged];
-    cell.accessoryView = toggle;
+    [card addSubview:toggle];
+
     return cell;
 }
 
-- (void)toggleChanged:(UISwitch *)sender {
-    if (sender.tag < 0 || sender.tag >= self.patches.count) return;
-    WQPatchItem *patch = self.patches[sender.tag];
-    BOOL active = sender.isOn;
-
-    if (active && patch.isPasswordProtected && !patch.isUnlocked) {
-        [self promptPassword:^(NSString * _Nullable pwd) {
-            if (!pwd) {
-                [sender setOn:NO animated:YES];
-                return;
-            }
-            [self applyToggle:YES patch:patch password:pwd sender:sender];
-        }];
-    } else {
-        [self applyToggle:active patch:patch password:nil sender:sender];
-    }
-}
-
-- (void)applyToggle:(BOOL)active patch:(WQPatchItem *)patch password:(nullable NSString *)pwd sender:(UISwitch *)sender {
-    NSError *err = nil;
-    BOOL ok = [[WQPatchManager sharedManager] setPatchActive:active packageID:patch.packageID password:pwd error:&err];
-    dispatch_async(dispatch_get_main_queue(), ^{
-        if (!ok) {
-            [sender setOn:!active animated:YES];
-            [self alert:active ? @"Error al activar" : @"Error al desactivar"
-                    msg:err.localizedDescription ?: @"No se pudo completar la operación."];
-        } else {
-            [self reloadPatches];
-        }
-    });
-}
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
-    [tableView deselectRowAtIndexPath:indexPath animated:YES];
-    if (self.patches.count == 0) return;
-    WQPatchItem *patch = self.patches[indexPath.row];
+    if (self.patches.count == 0 || (NSUInteger)indexPath.row >= self.patches.count) return;
+    WQPatchItem *patch = self.patches[(NSUInteger)indexPath.row];
+    UITableViewCell *cell = [tableView cellForRowAtIndexPath:indexPath];
 
-    if (patch.isPasswordProtected && !patch.isUnlocked) {
-        [self promptPassword:^(NSString * _Nullable pwd) {
-            if (pwd) [self openDetails:patch password:pwd];
-        }];
-    } else {
-        [self openDetails:patch password:nil];
-    }
-}
-
-- (void)openDetails:(WQPatchItem *)patch password:(nullable NSString *)pwd {
-    NSError *err = nil;
-    NSArray<WQPatchRuleItem *> *rules = [[WQPatchManager sharedManager] unlockAndReadRulesForPackageID:patch.packageID
-                                                                                              password:pwd
-                                                                                                 error:&err];
-    if (!rules) {
-        [self alert:@"No se pudo abrir el .3105" msg:err.localizedDescription ?: @"Contraseña incorrecta."];
-        return;
-    }
-    [self reloadPatches];
-    WQPatchItem *updated = patch;
-    for (WQPatchItem *p in self.patches) {
-        if ([p.packageID isEqualToString:patch.packageID]) { updated = p; break; }
-    }
-    WQPatchDetailViewController *detail = [[WQPatchDetailViewController alloc] initWithPatch:updated rules:rules];
-    [self.navigationController pushViewController:detail animated:YES];
-}
-
-- (UISwipeActionsConfiguration *)tableView:(UITableView *)tableView
-trailingSwipeActionsConfigurationForRowAtIndexPath:(NSIndexPath *)indexPath {
-    if (self.patches.count == 0) return nil;
-    WQPatchItem *patch = self.patches[indexPath.row];
-    UIContextualAction *del = [UIContextualAction contextualActionWithStyle:UIContextualActionStyleDestructive
-                                                                      title:@"Eliminar"
-                                                                    handler:^(UIContextualAction *a, UIView *v, void (^done)(BOOL)) {
-        NSError *err = nil;
-        if ([[WQPatchManager sharedManager] deletePatchWithPackageID:patch.packageID error:&err]) {
-            [self reloadPatches];
-            done(YES);
-        } else {
-            [self alert:@"No se puede eliminar" msg:err.localizedDescription ?: @"Desactívalo primero."];
-            done(NO);
+    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:patch.name
+                                                                   message:nil
+                                                            preferredStyle:UIAlertControllerStyleActionSheet];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Exportar parche (.3105)"
+                                              style:UIAlertActionStyleDefault
+                                            handler:^(UIAlertAction *a) {
+        (void)a;
+        NSURL *pkgURL = [[WQPatchManager sharedManager] packageFileURLForID:patch.packageID];
+        if (pkgURL) {
+            UIActivityViewController *av = [[UIActivityViewController alloc] initWithActivityItems:@[pkgURL] applicationActivities:nil];
+            av.popoverPresentationController.sourceView = cell ?: self.view;
+            av.popoverPresentationController.sourceRect = (cell ?: self.view).bounds;
+            [self presentViewController:av animated:YES completion:nil];
         }
-    }];
-    return [UISwipeActionsConfiguration configurationWithActions:@[del]];
-}
-
-- (void)promptPassword:(void (^)(NSString * _Nullable pwd))completion {
-    UIAlertController *a = [UIAlertController alertControllerWithTitle:@"Parche protegido"
-                                                               message:@"Introduce la contraseña del archivo .3105"
-                                                        preferredStyle:UIAlertControllerStyleAlert];
-    [a addTextFieldWithConfigurationHandler:^(UITextField *tf) {
-        tf.placeholder = @"Contraseña";
-        tf.secureTextEntry = YES;
-    }];
-    [a addAction:[UIAlertAction actionWithTitle:@"Cancelar" style:UIAlertActionStyleCancel handler:^(UIAlertAction *act) {
-        completion(nil);
     }]];
-    [a addAction:[UIAlertAction actionWithTitle:@"Desbloquear" style:UIAlertActionStyleDefault handler:^(UIAlertAction *act) {
-        completion(a.textFields.firstObject.text);
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Eliminar parche"
+                                              style:UIAlertActionStyleDestructive
+                                            handler:^(UIAlertAction *a) {
+        (void)a;
+        [[WQPatchManager sharedManager] deletePatchWithID:patch.packageID error:nil];
+        [self reloadPatches];
     }]];
-    [self presentViewController:a animated:YES completion:nil];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Cancelar" style:UIAlertActionStyleCancel handler:nil]];
+    sheet.popoverPresentationController.sourceView = cell ?: self.view;
+    sheet.popoverPresentationController.sourceRect = (cell ?: self.view).bounds;
+    [self presentViewController:sheet animated:YES completion:nil];
 }
-
-- (void)alert:(NSString *)title msg:(NSString *)msg {
-    UIAlertController *a = [UIAlertController alertControllerWithTitle:title message:msg preferredStyle:UIAlertControllerStyleAlert];
-    [a addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
-    [self presentViewController:a animated:YES completion:nil];
-}
-
-@end
 
 #pragma mark - Importación externa (.3105 desde otras apps)
 
