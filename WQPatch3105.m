@@ -1178,25 +1178,32 @@ static NSString * _Nullable WQCanonicalRelativePath(NSString *raw) {
     [super viewDidLoad];
     self.title = @"Parches";
 
+    __weak typeof(self) weakSelf = self;
     UIMenu *menu = [UIMenu menuWithTitle:@"" children:@[
         [UIAction actionWithTitle:@"Importar archivo .3105"
                             image:[UIImage systemImageNamed:@"square.and.arrow.down"]
                        identifier:nil
                           handler:^(__kindof UIAction *action) {
+            NSMutableArray<UTType *> *types = [NSMutableArray arrayWithObjects:UTTypeData, UTTypeItem, UTTypePackage, nil];
+            UTType *ext3105 = [UTType typeWithFilenameExtension:@"3105"];
+            if (ext3105) [types addObject:ext3105];
+            UTType *exported3105 = [UTType typeWithIdentifier:@"cz.kolbi.wqfiles.patch3105"];
+            if (exported3105) [types addObject:exported3105];
+
             UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc]
-                initForOpeningContentTypes:@[UTTypeData, UTTypeItem]];
-            picker.delegate = self;
-            [self presentViewController:picker animated:YES completion:nil];
+                initForOpeningContentTypes:types
+                                    asCopy:YES];
+            picker.delegate = weakSelf;
+            [weakSelf presentViewController:picker animated:YES completion:nil];
         }],
         [UIAction actionWithTitle:@"Crear parche .3105"
                             image:[UIImage systemImageNamed:@"plus.square"]
                        identifier:nil
                           handler:^(__kindof UIAction *action) {
             WQCreatePatchViewController *creator = [[WQCreatePatchViewController alloc] init];
-            __weak typeof(self) weakSelf = self;
             creator.onCreated = ^{ [weakSelf reloadPatches]; };
             UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:creator];
-            [self presentViewController:nav animated:YES completion:nil];
+            [weakSelf presentViewController:nav animated:YES completion:nil];
         }]
     ]];
 
@@ -1219,13 +1226,19 @@ static NSString * _Nullable WQCanonicalRelativePath(NSString *raw) {
 - (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
     NSURL *url = urls.firstObject;
     if (!url) return;
-    NSError *err = nil;
-    WQPatchItem *item = [[WQPatchManager sharedManager] importPatchFromURL:url password:nil error:&err];
-    if (item) {
-        [self reloadPatches];
-    } else {
-        [self alert:@"Error al importar" msg:err.localizedDescription ?: @"Archivo .3105 inválido."];
-    }
+
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        NSError *err = nil;
+        WQPatchItem *item = [[WQPatchManager sharedManager] importPatchFromURL:url password:nil error:&err];
+        if (item) {
+            [self reloadPatches];
+        } else {
+            NSData *raw = [NSData dataWithContentsOfURL:url];
+            NSString *extra = [NSString stringWithFormat:@"\n(%lu bytes)", (unsigned long)raw.length];
+            [self alert:@"No se pudo importar"
+                    msg:[(err.localizedDescription ?: @"Formato .3105 no reconocido.") stringByAppendingString:extra]];
+        }
+    });
 }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
