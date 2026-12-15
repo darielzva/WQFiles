@@ -64,6 +64,37 @@ NS_ASSUME_NONNULL_BEGIN
                         password:(nullable NSString *)password
                            error:(NSError * _Nullable * _Nullable)error;
 
+/// Como el anterior, y además reemplaza el archivo de las reglas indicadas
+/// (clave: id de la regla; valor: URL del archivo nuevo). Vale para parches
+/// de una o varias reglas.
+- (BOOL)updatePatchWithPackageID:(NSString *)packageID
+                            name:(NSString *)name
+                          author:(NSString *)author
+                        bundleID:(nullable NSString *)bundleID
+                    relativePath:(nullable NSString *)relativePath
+                        password:(nullable NSString *)password
+        replacementFilesByRuleID:(nullable NSDictionary<NSString *, NSURL *> *)replacementFiles
+                           error:(NSError * _Nullable * _Nullable)error;
+
+/// Formato .dm: contenedor propio de esta app (cabecera "/DMPATCH"), no
+/// importable fuera. Exporta un parche existente a un archivo .dm…
+- (nullable NSURL *)exportDMFileForPackageID:(NSString *)packageID
+                                    password:(nullable NSString *)password
+                                       error:(NSError * _Nullable * _Nullable)error;
+/// …importa un .dm (lo convierte a un paquete .3105 interno)…
+- (nullable WQPatchItem *)importDMFromURL:(NSURL *)sourceURL
+                                    error:(NSError * _Nullable * _Nullable)error;
+/// …o crea un parche nuevo directamente como .dm (devuelve el archivo .dm
+/// para compartirlo; el parche también queda en la lista interna).
+- (nullable NSURL *)createDMPatchWithName:(NSString *)name
+                                   author:(NSString *)author
+                                 password:(nullable NSString *)password
+                                isPrivate:(BOOL)isPrivate
+                                   bundleID:(NSString *)bundleID
+                             relativePath:(NSString *)relativePath
+                       replacementFileURL:(NSURL *)replacementFileURL
+                                    error:(NSError * _Nullable * _Nullable)error;
+
 - (NSArray<NSString *> *)installedAppBundleIdentifiers;
 
 @end

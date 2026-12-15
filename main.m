@@ -9801,7 +9801,7 @@ static BOOL wq_crashed_last_run_take(void);
             dispatch_async(dispatch_get_main_queue(), ^{ wq_import_theme_url(wq_top_view_controller(), url); });
         else if ([ext isEqualToString:@"zip"])   // a custom inspector (#45)
             dispatch_async(dispatch_get_main_queue(), ^{ wq_install_inspector_url(wq_top_view_controller(), url); });
-        else if ([ext isEqualToString:@"3105"])
+        else if ([ext isEqualToString:@"3105"] || [ext isEqualToString:@"dm"])
             dispatch_async(dispatch_get_main_queue(), ^{ wq_import_patch3105_url(wq_top_view_controller(), url); });
     }
 }

@@ -34,6 +34,18 @@
 		</dict>
 		<dict>
 			<key>CFBundleTypeName</key>
+			<string>DM Patch (/DMPATCH, solo DMFILES)</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>LSHandlerRank</key>
+			<string>Owner</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>cz.kolbi.wqfiles.dmpatch</string>
+			</array>
+		</dict>
+		<dict>
+			<key>CFBundleTypeName</key>
 			<string>ZIP Archive (custom inspector)</string>
 			<key>CFBundleTypeRole</key>
 			<string>Viewer</string>
@@ -222,6 +234,23 @@
 				<key>public.filename-extension</key>
 				<array>
 					<string>3105</string>
+				</array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.data</string>
+			</array>
+			<key>UTTypeDescription</key>
+			<string>DM Patch (/DMPATCH, solo DMFILES)</string>
+			<key>UTTypeIdentifier</key>
+			<string>cz.kolbi.wqfiles.dmpatch</string>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>dm</string>
 				</array>
 			</dict>
 		</dict>
