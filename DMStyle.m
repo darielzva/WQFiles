@@ -160,7 +160,10 @@ void dm_style_cell(UITableViewCell *cell)
         for (UIView *view = c.superview; view; view = view.superview)
             if ([view isKindOfClass:UITableView.class]) { table = (UITableView *)view; break; }
         BOOL pressed = state.highlighted || state.selected;
-        UIBackgroundConfiguration *bg = [[UIBackgroundConfiguration listCellConfiguration] updatedConfigurationForState:state];
+        UIBackgroundConfiguration *base = table.style == UITableViewStylePlain
+            ? [UIBackgroundConfiguration listPlainCellConfiguration]
+            : [UIBackgroundConfiguration listGroupedCellConfiguration];
+        UIBackgroundConfiguration *bg = [base updatedConfigurationForState:state];
         if (table && table.style == UITableViewStylePlain) {
             // Listas largas: relleno translúcido, sin blur por fila.
             bg.backgroundColor = pressed ? [UIColor.labelColor colorWithAlphaComponent:0.10]
