@@ -1455,47 +1455,71 @@ static void WQStyleCardContainer(UIView *card, CGFloat radius) {
     }
 
     WQPatchItem *patch = self.patches[(NSUInteger)indexPath.row];
-    UIView *card = [[UIView alloc] initWithFrame:CGRectMake(16, 6, tableView.bounds.size.width - 32, 84)];
-    card.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    CGFloat initialWidth = MAX(tableView.bounds.size.width - 32, 200);
+    UIView *card = [[UIView alloc] initWithFrame:CGRectMake(0, 0, initialWidth, 84)];
     WQStyleCardContainer(card, 20.0);
+    // Auto Layout anclado a la celda: la tarjeta siempre cabe, sea cual sea el estilo o el ancho de la tabla.
+    card.translatesAutoresizingMaskIntoConstraints = NO;
     [cell.contentView addSubview:card];
 
-    UIImageView *iconView = [[UIImageView alloc] initWithFrame:CGRectMake(16, 30, 24, 24)];
+    UIImageView *iconView = [[UIImageView alloc] init];
     iconView.image = [UIImage systemImageNamed:@"bandage.fill"];
     iconView.contentMode = UIViewContentModeScaleAspectFit;
     iconView.tintColor = patch.isApplied
         ? [UIColor colorWithRed:0.114 green:0.388 blue:0.929 alpha:1.0]
         : [UIColor systemGrayColor];
+    iconView.translatesAutoresizingMaskIntoConstraints = NO;
     [card addSubview:iconView];
 
     NSString *lock = (patch.isPasswordProtected && !patch.isUnlocked) ? @"🔒 " : @"";
-    UILabel *titleLbl = [[UILabel alloc] initWithFrame:CGRectMake(52, 14, card.bounds.size.width - 122, 22)];
-    titleLbl.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    UILabel *titleLbl = [[UILabel alloc] init];
     titleLbl.text = [NSString stringWithFormat:@"%@%@", lock, patch.name];
     titleLbl.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
     titleLbl.textColor = [UIColor labelColor];
+    titleLbl.translatesAutoresizingMaskIntoConstraints = NO;
     [card addSubview:titleLbl];
 
     NSString *target = patch.bundleIdentifiers.firstObject ?: @"Sin Bundle ID";
     NSInteger count = MAX((NSInteger)patch.rulesCount, 1);
-    UILabel *subLbl = [[UILabel alloc] initWithFrame:CGRectMake(52, 37, card.bounds.size.width - 122, 36)];
-    subLbl.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    UILabel *subLbl = [[UILabel alloc] init];
     subLbl.numberOfLines = 2;
     subLbl.text = [NSString stringWithFormat:@"%ld %@ ·\n%@", (long)count, count == 1 ? @"archivo" : @"archivos", target];
     subLbl.font = [UIFont systemFontOfSize:13 weight:UIFontWeightRegular];
     subLbl.textColor = [UIColor secondaryLabelColor];
+    subLbl.translatesAutoresizingMaskIntoConstraints = NO;
     [card addSubview:subLbl];
 
     UISwitch *toggle = [[UISwitch alloc] init];
     toggle.on = patch.isApplied;
     toggle.tag = indexPath.row;
-    toggle.frame = CGRectMake(card.bounds.size.width - toggle.bounds.size.width - 16,
-                              (card.bounds.size.height - toggle.bounds.size.height) / 2.0,
-                              toggle.bounds.size.width,
-                              toggle.bounds.size.height);
-    toggle.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin;
     [toggle addTarget:self action:@selector(toggleChanged:) forControlEvents:UIControlEventValueChanged];
+    toggle.translatesAutoresizingMaskIntoConstraints = NO;
+    [toggle setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    [toggle setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
     [card addSubview:toggle];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [card.leadingAnchor constraintEqualToAnchor:cell.contentView.leadingAnchor constant:16],
+        [card.trailingAnchor constraintEqualToAnchor:cell.contentView.trailingAnchor constant:-16],
+        [card.topAnchor constraintEqualToAnchor:cell.contentView.topAnchor constant:6],
+        [card.bottomAnchor constraintEqualToAnchor:cell.contentView.bottomAnchor constant:-6],
+
+        [iconView.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:16],
+        [iconView.centerYAnchor constraintEqualToAnchor:card.centerYAnchor],
+        [iconView.widthAnchor constraintEqualToConstant:24],
+        [iconView.heightAnchor constraintEqualToConstant:24],
+
+        [toggle.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-16],
+        [toggle.centerYAnchor constraintEqualToAnchor:card.centerYAnchor],
+
+        [titleLbl.leadingAnchor constraintEqualToAnchor:iconView.trailingAnchor constant:12],
+        [titleLbl.trailingAnchor constraintEqualToAnchor:toggle.leadingAnchor constant:-8],
+        [titleLbl.topAnchor constraintEqualToAnchor:card.topAnchor constant:14],
+
+        [subLbl.leadingAnchor constraintEqualToAnchor:titleLbl.leadingAnchor],
+        [subLbl.trailingAnchor constraintEqualToAnchor:toggle.leadingAnchor constant:-8],
+        [subLbl.topAnchor constraintEqualToAnchor:titleLbl.bottomAnchor constant:3],
+    ]];
 
     return cell;
 }
