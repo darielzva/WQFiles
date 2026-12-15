@@ -5,7 +5,8 @@
 #import <dlfcn.h>
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wnullability-completeness"
-NS_ASSUME_NONNULL_BEGIN
+#pragma clang diagnostic ignored "-Wunused-parameter"
+#pragma clang diagnostic ignored "-Wsign-compare"
 
 // Funciones AES-GCM de libcommonCrypto presentes en iOS
 extern CCCryptorStatus CCCryptorGCMOneshotEncrypt(
@@ -1398,5 +1399,4 @@ void wq_import_patch3105_url(UIViewController * _Nullable host, NSURL *url) {
     }
 }
 
-NS_ASSUME_NONNULL_END
 #pragma clang diagnostic pop
