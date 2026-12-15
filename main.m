@@ -9060,7 +9060,7 @@ static void wq_setup_hotdog_carrier(UIViewController *host, UIView *source, void
                            @[@"App Backups", @"clock.arrow.circlepath"], @[@"Backups", @"clock.arrow.circlepath"],
                            @[@"Recently Deleted", @"trash.circle"], @[@"Log", @"doc.plaintext"], @[@"Favorites", @"star"],
                            @[@"Recent", @"clock"], @[@"Inspectors", @"curlybraces"],
-                           @[@"Release Notes", @"list.bullet.rectangle"]], @[@"Parches", @"doc.badge.gearshape"]];
+                           @[@"Release Notes", @"list.bullet.rectangle"], @[@"Parches", @"doc.badge.gearshape"]];
         c.text = WQLocalizedNullable(tools[(NSUInteger)indexPath.row][0]);
         c.image = [UIImage systemImageNamed:tools[(NSUInteger)indexPath.row][1]];
     }
