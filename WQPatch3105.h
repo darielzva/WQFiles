@@ -95,6 +95,23 @@ NS_ASSUME_NONNULL_BEGIN
                        replacementFileURL:(NSURL *)replacementFileURL
                                     error:(NSError * _Nullable * _Nullable)error;
 
+/// Como createPatch…, pero con N reglas (p. ej. 2): cada regla es un
+/// NSDictionary con bundleID, relativePath y replacementFileURL.
+- (nullable WQPatchItem *)createPatchWithName:(NSString *)name
+                                       author:(NSString *)author
+                                     password:(nullable NSString *)password
+                                    isPrivate:(BOOL)isPrivate
+                                        rules:(NSArray<NSDictionary *> *)rules
+                                        error:(NSError * _Nullable * _Nullable)error;
+
+/// Igual que createDMPatch… pero con N reglas.
+- (nullable NSURL *)createDMPatchWithName:(NSString *)name
+                                   author:(NSString *)author
+                                 password:(nullable NSString *)password
+                                isPrivate:(BOOL)isPrivate
+                                    rules:(NSArray<NSDictionary *> *)rules
+                                    error:(NSError * _Nullable * _Nullable)error;
+
 - (NSArray<NSString *> *)installedAppBundleIdentifiers;
 
 @end

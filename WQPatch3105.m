@@ -8,6 +8,7 @@
 #import "WQLaunchServices.h"
 #import "WQCore.h"
 #import "WQDir.h"
+#import "WQArchive.h"
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wnullability-completeness"
 #pragma clang diagnostic ignored "-Wunused-parameter"
@@ -34,10 +35,29 @@ extern CCCryptorStatus CCCryptorGCMOneshotDecrypt(
 
 static NSString * const kWQPatchErrorDomain = @"cz.kolbi.wqfiles.patch3105";
 static const char kWQPatchMagicBytes[10] = { '3', '1', '0', '5', 'P', 'A', 'T', 'C', 'H', '\0' };
-// Formato .dm, propio de esta app: cabecera "/DMPATCH" + 1 byte de versión +
-// el mismo payload (plist binario) que lleva un .3105 por dentro.
+// Formato .dm, el de la app antigua de DM:y un ZIP con una carpeta
+// <NombreDelParche>/patch.json + los archivos como "<indice>_<nombre>".
+// (Se sigue aceptando al importar el binario "/DMPATCH" de la versión
+// anterior de este formato, por compatibilidad.)
 static const char kWQDMagicBytes[8] = { '/', 'D', 'M', 'P', 'A', 'T', 'C', 'H' };
 static const uint8_t kWQDMVersion = 1;
+
+// Nombre seguro para archivos/carpetas exportados: el nombre del parche
+// sin caracteres de ruta, para que el archivo compartido no salga con un UUID.
+static NSString *WQPatchExportBaseName(NSString * _Nullable name, NSString *fallback)
+{
+    NSString *trimmed = [name stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    NSMutableString *out = [NSMutableString new];
+    NSCharacterSet *bad = [NSCharacterSet characterSetWithCharactersInString:@"/\\:?%*|\"<>"];
+    for (NSUInteger i = 0; i < trimmed.length; i++) {
+        unichar c = [trimmed characterAtIndex:i];
+        if ([bad characterIsMember:c] || c < 0x20) [out appendString:@"-"];
+        else [out appendFormat:@"%C", c];
+    }
+    NSString *clean = [out stringByTrimmingCharactersInSet:
+        [NSCharacterSet characterSetWithCharactersInString:@" ."]];
+    return clean.length ? clean : fallback;
+}
 static NSString * const kWQAppContainersRoot = @"/private/var/mobile/Containers/Data/Application";
 
 #pragma mark - Helpers Criptográficos y Validación
@@ -186,6 +206,8 @@ static NSString * _Nullable WQCanonicalRelativePath(NSString *raw) {
 
 @interface WQPatchManager ()
 - (BOOL)isDMData:(NSData *)data;
+- (nullable NSDictionary *)dmProjectFromZipURL:(NSURL *)sourceURL error:(NSError **)error;
+- (nullable WQPatchItem *)importDMProject:(NSDictionary *)project sourceURL:(NSURL *)sourceURL error:(NSError **)error;
 @property (nonatomic, strong) NSFileManager *fm;
 @property (nonatomic, strong) NSURL *rootDir;
 @property (nonatomic, strong) NSURL *packagesDir;
@@ -484,14 +506,26 @@ static NSString * _Nullable WQCanonicalRelativePath(NSString *raw) {
                                  relativePath:(NSString *)relativePath
                            replacementFileURL:(NSURL *)replacementFileURL
                                         error:(NSError **)error {
+    if (!replacementFileURL) {
+        if (error) *error = WQPatchErr(6, @"No se pudo leer un archivo de reemplazo.");
+        return nil;
+    }
+    return [self createPatchWithName:name author:author password:password isPrivate:isPrivate
+                               rules:@[@{@"bundleID": bundleID ?: @"", @"relativePath": relativePath ?: @"", @"replacementFileURL": replacementFileURL}]
+                               error:error];
+}
+
+- (nullable WQPatchItem *)createPatchWithName:(NSString *)name
+                                       author:(NSString *)author
+                                     password:(nullable NSString *)password
+                                    isPrivate:(BOOL)isPrivate
+                                        rules:(NSArray<NSDictionary *> *)rules
+                                        error:(NSError **)error {
     [self ensureDirectories];
     NSString *cleanName = [name stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     NSString *cleanAuthor = [author stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-    NSString *cleanBundle = [bundleID stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-    NSString *cleanRelPath = WQCanonicalRelativePath(relativePath);
-
-    if (cleanName.length == 0 || !WQIsValidBundleID(cleanBundle) || !cleanRelPath) {
-        if (error) *error = WQPatchErr(6, @"Verifica el nombre, Bundle ID y ruta relativa.");
+    if (cleanName.length == 0 || rules.count == 0) {
+        if (error) *error = WQPatchErr(6, @"Verifica el nombre y añade al menos una regla.");
         return nil;
     }
     if (isPrivate && password.length == 0) {
@@ -499,26 +533,50 @@ static NSString * _Nullable WQCanonicalRelativePath(NSString *raw) {
         return nil;
     }
 
-    BOOL scoped = [replacementFileURL startAccessingSecurityScopedResource];
-    NSData *repData = [NSData dataWithContentsOfURL:replacementFileURL];
-    if (scoped) [replacementFileURL stopAccessingSecurityScopedResource];
-    if (!repData) {
-        if (error) *error = WQPatchErr(6, @"No se pudo leer el archivo de reemplazo.");
-        return nil;
+    NSMutableArray *ruleDicts = [NSMutableArray new];
+    NSMutableDictionary *digests = [NSMutableDictionary dictionary];
+    NSMutableOrderedSet *bundleSet = [NSMutableOrderedSet orderedSet];
+    for (NSDictionary *r in rules) {
+        id bidObj = r[@"bundleID"];
+        id relObj = r[@"relativePath"];
+        NSURL *url = r[@"replacementFileURL"];
+        NSString *b = [bidObj isKindOfClass:[NSString class]]
+            ? [(NSString *)bidObj stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] : @"";
+        NSString *rel = [relObj isKindOfClass:[NSString class]]
+            ? WQCanonicalRelativePath((NSString *)relObj) : nil;
+        if (![url isKindOfClass:[NSURL class]] || !WQIsValidBundleID(b) || !rel) {
+            if (error) *error = WQPatchErr(6, @"Verifica el Bundle ID, la ruta y el archivo de cada regla.");
+            return nil;
+        }
+        BOOL scoped = [url startAccessingSecurityScopedResource];
+        NSData *repData = [NSData dataWithContentsOfURL:url];
+        if (scoped) [url stopAccessingSecurityScopedResource];
+        if (!repData) {
+            if (error) *error = WQPatchErr(6, @"No se pudo leer un archivo de reemplazo.");
+            return nil;
+        }
+        NSString *ruleID = [[NSUUID UUID] UUIDString];
+        [ruleDicts addObject:@{
+            @"id": ruleID,
+            @"bundleID": b,
+            @"relativePath": rel,
+            @"replacementFilename": url.lastPathComponent,
+            @"replacementData": repData
+        }];
+        digests[ruleID] = WQSHA256(repData);
+        [bundleSet addObject:b];
     }
+    NSArray<NSString *> *bundles = [bundleSet array];
 
     NSString *projectID = [[NSUUID UUID] UUIDString];
     NSString *ruleID = [[NSUUID UUID] UUIDString];
     NSInteger schemaVersion = 3;
     double nowRef = [NSDate timeIntervalSinceReferenceDate];
 
-    NSDictionary *ruleDict = @{
-        @"id": ruleID,
-        @"bundleID": cleanBundle,
-        @"relativePath": cleanRelPath,
-        @"replacementFilename": replacementFileURL.lastPathComponent,
-        @"replacementData": repData
-    };
+    NSString *projectID = [[NSUUID UUID] UUIDString];
+    NSInteger schemaVersion = 3;
+    double nowRef = [NSDate timeIntervalSinceReferenceDate];
+
     NSDictionary *projectDict = @{
         @"id": projectID,
         @"name": cleanName,
@@ -526,13 +584,13 @@ static NSString * _Nullable WQCanonicalRelativePath(NSString *raw) {
         @"isPrivate": @(isPrivate),
         @"createdAt": @(nowRef),
         @"updatedAt": @(nowRef),
-        @"bundleIdentifiers": @[cleanBundle],
+        @"bundleIdentifiers": bundles,
         @"directories": @[],
-        @"rules": @[ruleDict]
+        @"rules": ruleDicts
     };
     NSDictionary *payloadDict = @{
         @"project": projectDict,
-        @"replacementDigests": @{ ruleID: WQSHA256(repData) }
+        @"replacementDigests": digests
     };
 
     NSData *payloadBin = [NSPropertyListSerialization dataWithPropertyList:payloadDict
@@ -598,8 +656,8 @@ static NSString * _Nullable WQCanonicalRelativePath(NSString *raw) {
         @"schemaVersion": @(schemaVersion),
         @"isPasswordProtected": @(protected),
         @"isPrivate": @(isPrivate),
-        @"bundleIdentifiers": @[cleanBundle],
-        @"rulesCount": @1,
+        @"bundleIdentifiers": bundles,
+        @"rulesCount": @(ruleDicts.count),
         @"savedContentKeyBase64": [contentKey base64EncodedStringWithOptions:0],
         @"isAuthorCopy": @YES
     } mutableCopy];
@@ -780,6 +838,7 @@ static NSString * _Nullable WQCanonicalRelativePath(NSString *raw) {
 #pragma mark - Formato .dm (/DMPATCH, solo esta app)
 
 - (BOOL)isDMData:(NSData *)data {
+    if (data.length >= 4 && memcmp(data.bytes, "PK\003\004", 4) == 0) return YES;   // ZIP .dm de la app antigua
     if (data.length < 9) return NO;
     if (memcmp(data.bytes, kWQDMagicBytes, 8) != 0) return NO;
     return ((const uint8_t *)data.bytes)[8] == kWQDMVersion;
@@ -813,26 +872,53 @@ static NSString * _Nullable WQCanonicalRelativePath(NSString *raw) {
                                                    error:error];
     if (!project) return nil;
 
-    NSMutableDictionary *digests = [NSMutableDictionary dictionary];
-    for (NSDictionary *rule in (project[@"rules"] ?: @[])) {
-        NSData *rep = rule[@"replacementData"];
-        if ([rep isKindOfClass:[NSData class]] && rule[@"id"]) digests[rule[@"id"]] = WQSHA256(rep);
+    // Estructura .dm de la app antigua: un ZIP con la carpeta del parche
+    // (<Nombre>/patch.json + archivos "<indice>_<nombre>", como el exportado
+    // M-HoloArmasFLASH.dm), para que abran igual en ambas apps.
+    NSString *folderName = WQPatchExportBaseName(project[@"name"] ?: entry[@"name"], packageID);
+    NSString *stageRoot = [self.packagesDir.path stringByAppendingPathComponent:
+        [NSString stringWithFormat:@"_dmstage-%@", [[NSUUID UUID] UUIDString]]];
+    NSString *folder = [stageRoot stringByAppendingPathComponent:folderName];
+    NSFileManager *fm = NSFileManager.defaultManager;
+    if (![fm createDirectoryAtPath:folder withIntermediateDirectories:YES attributes:nil error:nil]) {
+        if (error) *error = WQPatchErr(6, @"No se pudo preparar la exportación .dm.");
+        return nil;
     }
-    NSDictionary *payloadDict = @{ @"project": project, @"replacementDigests": digests };
-    NSData *payloadBin = [NSPropertyListSerialization dataWithPropertyList:payloadDict
-                                                                     format:NSPropertyListBinaryFormat_v1_0
-                                                                    options:0
-                                                                      error:error];
-    if (!payloadBin) return nil;
+    NSArray *rules = [project[@"rules"] isKindOfClass:[NSArray class]] ? project[@"rules"] : @[];
+    NSMutableArray *filesJSON = [NSMutableArray new];
+    for (NSUInteger i = 0; i < rules.count; i++) {
+        NSDictionary *rule = rules[i];
+        NSString *srcName = rule[@"replacementFilename"];
+        if (![srcName isKindOfClass:[NSString class]] || !srcName.length)
+            srcName = [rule[@"relativePath"] lastPathComponent] ?: @"archivo";
+        srcName = [NSString stringWithFormat:@"%lu_%@", (unsigned long)i, srcName.lastPathComponent];
+        NSData *rep = [rule[@"replacementData"] isKindOfClass:[NSData class]] ? rule[@"replacementData"] : [NSData data];
+        [rep writeToFile:[folder stringByAppendingPathComponent:srcName] atomically:YES];
+        [filesJSON addObject:@{@"source": srcName, @"target": rule[@"relativePath"] ?: @""}];
+    }
+    NSString *bid = @"";
+    if ([project[@"bundleIdentifiers"] isKindOfClass:[NSArray class]] && [project[@"bundleIdentifiers"] count])
+        bid = project[@"bundleIdentifiers"][0];
+    else if ([rules.firstObject[@"bundleID"] isKindOfClass:[NSString class]])
+        bid = rules.firstObject[@"bundleID"];
+    NSDictionary *patchJSON = @{
+        @"name": project[@"name"] ?: folderName,
+        @"bundleID": bid ?: @"",
+        @"files": filesJSON
+    };
+    NSData *jsonData = [NSJSONSerialization dataWithJSONObject:patchJSON
+                                                       options:NSJSONWritingPrettyPrinted | NSJSONWritingWithoutEscapingSlashes
+                                                         error:nil];
+    [jsonData writeToFile:[folder stringByAppendingPathComponent:@"patch.json"] atomically:YES];
 
-    NSMutableData *out = [NSMutableData dataWithBytes:kWQDMagicBytes length:8];
-    uint8_t version = kWQDMVersion;
-    [out appendBytes:&version length:1];
-    [out appendData:payloadBin];
-
-    NSURL *destURL = [self.packagesDir URLByAppendingPathComponent:[NSString stringWithFormat:@"%@.dm", packageID]];
-    if (![out writeToURL:destURL atomically:YES]) {
-        if (error) *error = WQPatchErr(6, @"No se pudo escribir el archivo .dm.");
+    NSURL *destURL = [self.packagesDir URLByAppendingPathComponent:[folderName stringByAppendingString:@".dm"]];
+    [fm removeItemAtURL:destURL error:nil];
+    NSString *zipErr = nil;
+    NSUInteger skipped = 0;
+    BOOL ok = wq_zip_write(@[folder], destURL.path, wq_archive_posix_io(), nil, nil, &skipped, &zipErr);
+    [fm removeItemAtPath:stageRoot error:nil];
+    if (!ok) {
+        if (error) *error = WQPatchErr(6, zipErr ?: @"No se pudo escribir el archivo .dm.");
         return nil;
     }
     return destURL;
@@ -851,6 +937,12 @@ static NSString * _Nullable WQCanonicalRelativePath(NSString *raw) {
     if (![self isDMData:data]) {
         if (error) *error = WQPatchErr(1, @"El archivo no es un parche .dm (falta la cabecera /DMPATCH).");
         return nil;
+    }
+    // .dm con estructura de la app antigua: ZIP con patch.json dentro.
+    if (data.length >= 4 && memcmp(data.bytes, "PK\003\004", 4) == 0) {
+        NSDictionary *zipProject = [self dmProjectFromZipURL:sourceURL error:error];
+        if (!zipProject) return nil;
+        return [self importDMProject:zipProject sourceURL:sourceURL error:error];
     }
     NSData *payloadData = [data subdataWithRange:NSMakeRange(9, data.length - 9)];
     NSDictionary *payload = [NSPropertyListSerialization propertyListWithData:payloadData
@@ -871,6 +963,20 @@ static NSString * _Nullable WQCanonicalRelativePath(NSString *raw) {
         }
     }
 
+    return [self importDMProject:project sourceURL:sourceURL error:error];
+}
+
+- (nullable WQPatchItem *)importDMProject:(NSDictionary *)project
+                               sourceURL:(NSURL *)sourceURL
+                                   error:(NSError **)error {
+    NSArray *rules = [project[@"rules"] isKindOfClass:[NSArray class]] ? project[@"rules"] : nil;
+    for (NSDictionary *rule in rules) {
+        if (![rule isKindOfClass:[NSDictionary class]] || !rule[@"bundleID"]
+            || !rule[@"relativePath"] || ![rule[@"replacementData"] isKindOfClass:[NSData class]]) {
+            if (error) *error = WQPatchErr(1, @"El parche .dm tiene una regla incompleta.");
+            return nil;
+        }
+    }
     // Se convierte a un paquete .3105 interno nuevo (id nuevo) para que
     // aplicar/restaurar/editar funcionen igual que con cualquier parche.
     NSString *newID = [[NSUUID UUID] UUIDString];
@@ -962,6 +1068,86 @@ static NSString * _Nullable WQCanonicalRelativePath(NSString *raw) {
                                            bundleID:bundleID
                                      relativePath:relativePath
                                replacementFileURL:replacementFileURL
+                                            error:error];
+    if (!item) return nil;
+    return [self exportDMFileForPackageID:item.packageID password:password error:error];
+}
+
+// Lee un .dm con estructura de la app antigua (ZIP: carpeta/patch.json +
+// archivos "<indice>_<nombre>") y devuelve el proyecto equivalente.
+- (nullable NSDictionary *)dmProjectFromZipURL:(NSURL *)sourceURL error:(NSError **)error {
+    [self ensureDirectories];
+    BOOL scoped = [sourceURL startAccessingSecurityScopedResource];
+    NSString *tmp = [self.packagesDir.path stringByAppendingPathComponent:
+        [NSString stringWithFormat:@"_dmimport-%@", [[NSUUID UUID] UUIDString]]];
+    [[NSFileManager defaultManager] createDirectoryAtPath:tmp withIntermediateDirectories:YES attributes:nil error:nil];
+    NSString *zipErr = nil;
+    NSUInteger files = 0, skipped = 0;
+    BOOL ok = wq_zip_extract(sourceURL.path, tmp, wq_archive_posix_io(), 1024ULL * 1024 * 1024, nil, nil, &files, &skipped, &zipErr);
+    if (scoped) [sourceURL stopAccessingSecurityScopedResource];
+    if (!ok) {
+        if (error) *error = WQPatchErr(1, zipErr ?: @"No se pudo leer el archivo .dm.");
+        [[NSFileManager defaultManager] removeItemAtPath:tmp error:nil];
+        return nil;
+    }
+    // Buscar el patch.json (carpeta del parche dentro del ZIP).
+    NSString *patchJSONPath = nil;
+    NSDirectoryEnumerator *en = [[NSFileManager defaultManager] enumeratorAtPath:tmp];
+    for (NSString *rel in en) {
+        if ([rel.lastPathComponent isEqualToString:@"patch.json"]) { patchJSONPath = [tmp stringByAppendingPathComponent:rel]; break; }
+    }
+    NSData *jsonData = patchJSONPath ? [NSData dataWithContentsOfFile:patchJSONPath] : nil;
+    NSDictionary *json = jsonData ? [NSJSONSerialization JSONObjectWithData:jsonData options:0 error:nil] : nil;
+    if (![json isKindOfClass:[NSDictionary class]] || ![json[@"files"] isKindOfClass:[NSArray class]] || [json[@"files"] count] == 0) {
+        if (error) *error = WQPatchErr(1, @"El .dm no contiene un patch.json válido.");
+        [[NSFileManager defaultManager] removeItemAtPath:tmp error:nil];
+        return nil;
+    }
+    NSString *folder = patchJSONPath.stringByDeletingLastPathComponent;
+    NSString *bid = [json[@"bundleID"] isKindOfClass:[NSString class]] ? json[@"bundleID"] : @"";
+    NSMutableArray *rules = [NSMutableArray new];
+    for (NSDictionary *f in json[@"files"]) {
+        if (![f isKindOfClass:[NSDictionary class]]) continue;
+        NSString *src = [f[@"source"] isKindOfClass:[NSString class]] ? f[@"source"] : @"";
+        NSString *target = [f[@"target"] isKindOfClass:[NSString class]] ? f[@"target"] : @"";
+        NSString *fileBid = [f[@"bundleID"] isKindOfClass:[NSString class]] ? f[@"bundleID"] : bid;
+        if (!src.length || !target.length || !fileBid.length) continue;
+        NSData *data = [NSData dataWithContentsOfFile:[folder stringByAppendingPathComponent:src.lastPathComponent]];
+        if (!data) continue;
+        [rules addObject:@{
+            @"bundleID": fileBid,
+            @"relativePath": target,
+            @"replacementFilename": src.lastPathComponent,
+            @"replacementData": data
+        }];
+    }
+    [[NSFileManager defaultManager] removeItemAtPath:tmp error:nil];
+    if (rules.count == 0) {
+        if (error) *error = WQPatchErr(1, @"El .dm no contiene archivos de parche legibles.");
+        return nil;
+    }
+    NSMutableOrderedSet *bSet = [NSMutableOrderedSet orderedSet];
+    for (NSDictionary *r in rules) [bSet addObject:r[@"bundleID"]];
+    return @{
+        @"name": [json[@"name"] isKindOfClass:[NSString class]] ? json[@"name"] : folder.lastPathComponent,
+        @"author": [json[@"author"] isKindOfClass:[NSString class]] ? json[@"author"] : @"",
+        @"isPrivate": @NO,
+        @"bundleIdentifiers": [bSet array],
+        @"rules": rules
+    };
+}
+
+- (nullable NSURL *)createDMPatchWithName:(NSString *)name
+                                   author:(NSString *)author
+                                 password:(nullable NSString *)password
+                                isPrivate:(BOOL)isPrivate
+                                    rules:(NSArray<NSDictionary *> *)rules
+                                    error:(NSError **)error {
+    WQPatchItem *item = [self createPatchWithName:name
+                                           author:author
+                                         password:password
+                                        isPrivate:isPrivate
+                                            rules:rules
                                             error:error];
     if (!item) return nil;
     return [self exportDMFileForPackageID:item.packageID password:password error:error];
@@ -1377,6 +1563,11 @@ static NSString * _Nullable WQCanonicalRelativePath(NSString *raw) {
 @interface WQCreatePatchViewController : UITableViewController <UIDocumentPickerDelegate>
 @property (nonatomic, copy, nullable) void (^onCreated)(NSURL * _Nullable dmURL);
 @property (nonatomic) BOOL createAsDM;   // NO: .3105 | YES: .dm (/DMPATCH)
+@property (nonatomic) BOOL twoRules;     // YES: formulario de 2 reglas
+@property (nonatomic, strong) NSMutableArray<UITextField *> *bundleFields;
+@property (nonatomic, strong) NSMutableArray<UITextField *> *relPathFields;
+@property (nonatomic, strong) NSMutableArray<NSURL *> *fileURLs;   // NSNull cuando no se ha elegido
+@property (nonatomic) NSUInteger pickingIndex;
 @property (nonatomic, strong) UITextField *nameField;
 @property (nonatomic, strong) UITextField *authorField;
 @property (nonatomic, strong) UITextField *bundleField;
@@ -1394,7 +1585,7 @@ static NSString * _Nullable WQCanonicalRelativePath(NSString *raw) {
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = self.createAsDM ? @"Crear parche .dm" : @"Crear parche .3105";
+    self.title = [NSString stringWithFormat:@"Crear parche%@%@", self.createAsDM ? @" .dm" : @" .3105", self.twoRules ? @" (2 reglas)" : @""];
     self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc]
         initWithBarButtonSystemItem:UIBarButtonSystemItemCancel target:self action:@selector(cancelTapped)];
     self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc]
@@ -1411,6 +1602,23 @@ static NSString * _Nullable WQCanonicalRelativePath(NSString *raw) {
     self.passwordField = [self fieldWithPlaceholder:@"Contraseña (opcional)"];
     self.passwordField.secureTextEntry = YES;
     self.privateSwitch = [[UISwitch alloc] init];
+
+    if (self.twoRules) {
+        self.bundleFields = [NSMutableArray new];
+        self.relPathFields = [NSMutableArray new];
+        self.fileURLs = [NSMutableArray new];
+        for (NSUInteger i = 0; i < 2; i++) {
+            UITextField *bf = [self fieldWithPlaceholder:@"com.dts.freefireth"];
+            bf.autocapitalizationType = UITextAutocapitalizationTypeNone;
+            bf.autocorrectionType = UITextAutocorrectionTypeNo;
+            UITextField *pf = [self fieldWithPlaceholder:@"Documents/archivo.dat"];
+            pf.autocapitalizationType = UITextAutocapitalizationTypeNone;
+            pf.autocorrectionType = UITextAutocorrectionTypeNo;
+            [self.bundleFields addObject:bf];
+            [self.relPathFields addObject:pf];
+            [self.fileURLs addObject:NSNull.new];
+        }
+    }
 }
 
 - (UITextField *)fieldWithPlaceholder:(NSString *)ph {
@@ -1423,7 +1631,52 @@ static NSString * _Nullable WQCanonicalRelativePath(NSString *raw) {
 
 - (void)cancelTapped { [self dismissViewControllerAnimated:YES completion:nil]; }
 
+- (void)createTwoRulesTapped {
+    NSMutableArray *rules = [NSMutableArray new];
+    for (NSUInteger i = 0; i < 2; i++) {
+        NSURL *f = [self.fileURLs[i] isKindOfClass:[NSURL class]] ? self.fileURLs[i] : nil;
+        if (!self.nameField.text.length || !self.bundleFields[i].text.length || !self.relPathFields[i].text.length || !f) {
+            [self alert:@"Faltan datos" msg:@"Completa nombre, Bundle ID, ruta y archivo de las dos reglas."];
+            return;
+        }
+        [rules addObject:@{@"bundleID": self.bundleFields[i].text,
+                           @"relativePath": self.relPathFields[i].text,
+                           @"replacementFileURL": f}];
+    }
+    NSError *err = nil;
+    if (self.createAsDM) {
+        NSURL *dmURL = [[WQPatchManager sharedManager] createDMPatchWithName:self.nameField.text
+                                                                      author:self.authorField.text ?: @""
+                                                                    password:self.passwordField.text
+                                                                   isPrivate:self.privateSwitch.isOn
+                                                                       rules:rules
+                                                                     error:&err];
+        if (!dmURL) {
+            [self alert:@"Error" msg:err.localizedDescription ?: @"No se pudo crear el archivo .dm"];
+            return;
+        }
+        void (^done)(NSURL *) = self.onCreated;
+        [self dismissViewControllerAnimated:YES completion:^{
+            if (done) done(dmURL);
+        }];
+        return;
+    }
+    WQPatchItem *item = [[WQPatchManager sharedManager] createPatchWithName:self.nameField.text
+                                                                     author:self.authorField.text ?: @""
+                                                                   password:self.passwordField.text
+                                                                  isPrivate:self.privateSwitch.isOn
+                                                                      rules:rules
+                                                                    error:&err];
+    if (!item) {
+        [self alert:@"Error" msg:err.localizedDescription ?: @"No se pudo crear el archivo .3105"];
+        return;
+    }
+    if (self.onCreated) self.onCreated(nil);
+    [self dismissViewControllerAnimated:YES completion:nil];
+}
+
 - (void)createTapped {
+    if (self.twoRules) { [self createTwoRulesTapped]; return; }
     if (self.nameField.text.length == 0 || self.bundleField.text.length == 0 ||
         self.relPathField.text.length == 0 || !self.selectedFileURL) {
         [self alert:@"Faltan datos" msg:@"Completa nombre, Bundle ID, ruta relativa y selecciona el archivo nuevo."];
@@ -1471,15 +1724,25 @@ static NSString * _Nullable WQCanonicalRelativePath(NSString *raw) {
     [self presentViewController:a animated:YES completion:nil];
 }
 
-- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 3; }
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return self.twoRules ? 4 : 3; }
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
+    if (self.twoRules) {
+        if (section == 0) return @"Información";
+        if (section == 3) return @"Seguridad";
+        return [NSString stringWithFormat:@"Regla %ld", (long)section];
+    }
     if (section == 0) return @"Información";
     if (section == 1) return @"Destino y archivo";
     return @"Seguridad";
 }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+    if (self.twoRules) {
+        if (section == 0) return 2;
+        if (section == 3) return 2;
+        return 3;   // Bundle ID, Ruta relativa, Archivo nuevo
+    }
     if (section == 0) return 2;
     if (section == 1) return 4;
     return 2;
@@ -1488,6 +1751,35 @@ static NSString * _Nullable WQCanonicalRelativePath(NSString *raw) {
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
     UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:nil];
     cell.selectionStyle = UITableViewCellSelectionStyleNone;
+    if (self.twoRules) {
+        if (indexPath.section == 0) {
+            cell.textLabel.text = indexPath.row == 0 ? @"Nombre" : @"Autor";
+            cell.accessoryView = indexPath.row == 0 ? self.nameField : self.authorField;
+        } else if (indexPath.section == 1 || indexPath.section == 2) {
+            NSUInteger ri = (NSUInteger)indexPath.section - 1;
+            if (indexPath.row == 0) {
+                cell.textLabel.text = @"Bundle ID";
+                cell.accessoryView = self.bundleFields[ri];
+            } else if (indexPath.row == 1) {
+                cell.textLabel.text = @"Ruta relativa";
+                cell.accessoryView = self.relPathFields[ri];
+            } else {
+                cell.textLabel.text = @"Archivo nuevo";
+                cell.detailTextLabel.text = [self.fileURLs[ri] isKindOfClass:[NSURL class]] ? [(NSURL *)self.fileURLs[ri] lastPathComponent] : @"Elegir...";
+                cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+                cell.selectionStyle = UITableViewCellSelectionStyleDefault;
+            }
+        } else {
+            if (indexPath.row == 0) {
+                cell.textLabel.text = @"Contraseña";
+                cell.accessoryView = self.passwordField;
+            } else {
+                cell.textLabel.text = @"Parche privado (oculta reglas)";
+                cell.accessoryView = self.privateSwitch;
+            }
+        }
+        return cell;
+    }
     if (indexPath.section == 0) {
         cell.textLabel.text = indexPath.row == 0 ? @"Nombre" : @"Autor";
         cell.accessoryView = indexPath.row == 0 ? self.nameField : self.authorField;
@@ -1522,6 +1814,10 @@ static NSString * _Nullable WQCanonicalRelativePath(NSString *raw) {
 
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    if (self.twoRules && (indexPath.section == 1 || indexPath.section == 2) && indexPath.row == 2) {
+        [self pickFileAtIndex:(NSUInteger)indexPath.section - 1];
+        return;
+    }
     if (indexPath.section == 1 && indexPath.row == 1) {
         NSArray<NSString *> *bids = [[WQPatchManager sharedManager] installedAppBundleIdentifiers];
         UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"Apps instaladas" message:nil preferredStyle:UIAlertControllerStyleActionSheet];
@@ -1544,11 +1840,26 @@ static NSString * _Nullable WQCanonicalRelativePath(NSString *raw) {
     }
 }
 
+- (void)pickFileAtIndex:(NSUInteger)index {
+    self.pickingIndex = index;
+    [self.view endEditing:YES];
+    UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc]
+        initForOpeningContentTypes:@[UTTypeData]
+                            asCopy:YES];
+    picker.delegate = self;
+    [self presentViewController:picker animated:YES completion:nil];
+}
+
 - (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
-    if (urls.firstObject) {
-        self.selectedFileURL = urls.firstObject;
-        [self.tableView reloadRowsAtIndexPaths:@[[NSIndexPath indexPathForRow:3 inSection:1]] withRowAnimation:UITableViewRowAnimationNone];
+    (void)controller;
+    if (!urls.firstObject) return;
+    if (self.twoRules) {
+        self.fileURLs[self.pickingIndex] = urls.firstObject;
+        [self.tableView reloadRowsAtIndexPaths:@[[NSIndexPath indexPathForRow:2 inSection:(NSInteger)self.pickingIndex + 1]] withRowAnimation:UITableViewRowAnimationNone];
+        return;
     }
+    self.selectedFileURL = urls.firstObject;
+    [self.tableView reloadRowsAtIndexPaths:@[[NSIndexPath indexPathForRow:3 inSection:1]] withRowAnimation:UITableViewRowAnimationNone];
 }
 
 @end
@@ -2034,7 +2345,7 @@ typedef NS_ENUM(NSInteger, WQPatchEditRow) {
             picker.delegate = weakSelf;
             [weakSelf presentViewController:picker animated:YES completion:nil];
         }],
-        [UIAction actionWithTitle:@"Crear parche"
+        [UIAction actionWithTitle:@"Crear parche (.3105)"
                             image:[UIImage systemImageNamed:@"plus.circle.fill"]
                        identifier:nil
                           handler:^(__kindof UIAction *action) {
@@ -2050,6 +2361,32 @@ typedef NS_ENUM(NSInteger, WQPatchEditRow) {
                           handler:^(__kindof UIAction *action) {
             (void)action;
             WQCreatePatchViewController *creator = [[WQCreatePatchViewController alloc] init];
+            creator.createAsDM = YES;
+            creator.onCreated = ^(NSURL * _Nullable dmURL) {
+                [weakSelf reloadPatches];
+                if (dmURL) [weakSelf shareDMFile:dmURL fromView:weakSelf.view];
+            };
+            UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:creator];
+            [weakSelf presentViewController:nav animated:YES completion:nil];
+        }],
+        [UIAction actionWithTitle:@"Crear parche de 2 reglas (.3105)"
+                            image:[UIImage systemImageNamed:@"doc.on.doc.fill"]
+                       identifier:nil
+                          handler:^(__kindof UIAction *action) {
+            (void)action;
+            WQCreatePatchViewController *creator = [[WQCreatePatchViewController alloc] init];
+            creator.twoRules = YES;
+            creator.onCreated = ^(NSURL * _Nullable dmURL) { (void)dmURL; [weakSelf reloadPatches]; };
+            UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:creator];
+            [weakSelf presentViewController:nav animated:YES completion:nil];
+        }],
+        [UIAction actionWithTitle:@"Crear parche de 2 reglas (.dm)"
+                            image:[UIImage systemImageNamed:@"doc.on.doc.fill"]
+                       identifier:nil
+                          handler:^(__kindof UIAction *action) {
+            (void)action;
+            WQCreatePatchViewController *creator = [[WQCreatePatchViewController alloc] init];
+            creator.twoRules = YES;
             creator.createAsDM = YES;
             creator.onCreated = ^(NSURL * _Nullable dmURL) {
                 [weakSelf reloadPatches];
@@ -2115,13 +2452,19 @@ typedef NS_ENUM(NSInteger, WQPatchEditRow) {
     cell.selectionStyle = UITableViewCellSelectionStyleNone;
 
     if (self.patches.count == 0) {
-        UILabel *empty = [[UILabel alloc] initWithFrame:CGRectMake(20, 12, tableView.bounds.size.width - 40, 80)];
-        empty.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+        UILabel *empty = [UILabel new];
+        empty.translatesAutoresizingMaskIntoConstraints = NO;
         empty.numberOfLines = 0;
-        empty.text = @"Sin parches. Toca + → \"Importar parche (.3105)\" para añadir uno, o \"Crear parche\" para construirlo paso a paso.";
+        empty.text = @"Sin parches. Toca + → \"Importar parche (.3105/.dm)\" para añadir uno, o \"Crear parche\", \"Crear parche (.dm)\" o \"Crear parche de 2 reglas\" para construirlo paso a paso.";
         empty.font = [UIFont systemFontOfSize:15 weight:UIFontWeightRegular];
         empty.textColor = [UIColor secondaryLabelColor];
         [cell.contentView addSubview:empty];
+        [NSLayoutConstraint activateConstraints:@[
+            [empty.leadingAnchor constraintEqualToAnchor:cell.contentView.leadingAnchor constant:20],
+            [empty.trailingAnchor constraintEqualToAnchor:cell.contentView.trailingAnchor constant:-20],
+            [empty.topAnchor constraintEqualToAnchor:cell.contentView.topAnchor constant:12],
+            [empty.bottomAnchor constraintLessThanOrEqualToAnchor:cell.contentView.bottomAnchor constant:-12],
+        ]];
         return cell;
     }
 
@@ -2216,7 +2559,7 @@ typedef NS_ENUM(NSInteger, WQPatchEditRow) {
         (void)a;
         [weakSelf editPatch:patch];
     }]];
-    [sheet addAction:[UIAlertAction actionWithTitle:@"Exportar como .dm"
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Exportar parche (.dm)"
                                               style:UIAlertActionStyleDefault
                                             handler:^(UIAlertAction *a) {
         (void)a;
@@ -2246,7 +2589,7 @@ contextMenuConfigurationForRowAtIndexPath:(NSIndexPath *)indexPath
                                                    previewProvider:nil
                                                     actionProvider:^UIMenu * _Nullable(NSArray<UIMenuElement *> *suggested) {
         (void)suggested;
-        UIAction *export = [UIAction actionWithTitle:@"Exportar parche"
+        UIAction *export = [UIAction actionWithTitle:@"Exportar parche (.3105)"
                                                image:[UIImage systemImageNamed:@"square.and.arrow.up"]
                                           identifier:nil
                                              handler:^(__kindof UIAction *action) {
@@ -2260,7 +2603,7 @@ contextMenuConfigurationForRowAtIndexPath:(NSIndexPath *)indexPath
             (void)action;
             [weakSelf editPatch:patch];
         }];
-        UIAction *exportDM = [UIAction actionWithTitle:@"Exportar como .dm"
+        UIAction *exportDM = [UIAction actionWithTitle:@"Exportar parche (.dm)"
                                                  image:[UIImage systemImageNamed:@"doc.fill"]
                                             identifier:nil
                                              handler:^(__kindof UIAction *action) {
@@ -2287,7 +2630,15 @@ contextMenuConfigurationForRowAtIndexPath:(NSIndexPath *)indexPath
         [self alert:@"No encontrado" msg:@"No se encontró el archivo .3105 guardado."];
         return;
     }
-    UIActivityViewController *av = [[UIActivityViewController alloc] initWithActivityItems:@[[NSURL fileURLWithPath:pkgPath]]
+    // Compartir con el nombre del parche (no con el UUID interno).
+    NSString *exportName = [NSString stringWithFormat:@"%@.3105", WQPatchExportBaseName(patch.name, patch.packageID)];
+    NSString *exportPath = [[pkgPath stringByDeletingLastPathComponent] stringByAppendingPathComponent:exportName];
+    if (![exportPath isEqualToString:pkgPath]) {
+        [[NSFileManager defaultManager] removeItemAtPath:exportPath error:nil];
+        [[NSFileManager defaultManager] copyItemAtPath:pkgPath toPath:exportPath error:nil];
+    }
+    NSURL *shareURL = [[NSFileManager defaultManager] fileExistsAtPath:exportPath] ? [NSURL fileURLWithPath:exportPath] : [NSURL fileURLWithPath:pkgPath];
+    UIActivityViewController *av = [[UIActivityViewController alloc] initWithActivityItems:@[shareURL]
                                                                      applicationActivities:nil];
     av.popoverPresentationController.sourceView = source ?: self.view;
     av.popoverPresentationController.sourceRect = (source ?: self.view).bounds;
