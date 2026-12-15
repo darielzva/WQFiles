@@ -25,6 +25,7 @@
 #import "WQApps.h"
 #import "WQPatch3105.h"
 #import "WQPatch3105.m"
+#import "DMStyle.m"
 #import "WQCache.h"
 #import "WQCacheSafety.h"
 #import "WQCore.h"
@@ -6924,7 +6925,7 @@ static void wq_present_go_to_path(UIViewController *host, void (^openFolder)(NSS
 - (instancetype)init
 {
     if ((self = [super initWithNibName:nil bundle:nil])) {
-        self.title = WQLocalizedNullable(@"WQ Files");
+        self.title = @"DMFILES";
     }
     return self;
 }
@@ -7050,8 +7051,8 @@ static void wq_present_go_to_path(UIViewController *host, void (^openFolder)(NSS
 
 - (void)buildHero
 {
-    WQPrismGlassView *glass = [[WQPrismGlassView alloc] initWithRadius:26];
-    _heroView = glass;
+    DMHeroView *card = [DMHeroView new];
+    _heroView = card;
 
     _statusPill = [UIView new];
     _statusPill.translatesAutoresizingMaskIntoConstraints = NO;
@@ -7071,75 +7072,75 @@ static void wq_present_go_to_path(UIViewController *host, void (^openFolder)(NSS
         [_statusLabel.trailingAnchor constraintEqualToAnchor:_statusPill.trailingAnchor constant:-9],
     ]];
 
+    UIImageSymbolConfiguration *decorCfg = [UIImageSymbolConfiguration configurationWithPointSize:150 weight:UIImageSymbolWeightBold];
+    UIImageView *decor = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"folder.fill" withConfiguration:decorCfg]];
+    decor.tintColor = [UIColor.whiteColor colorWithAlphaComponent:0.14];
+    decor.contentMode = UIViewContentModeScaleAspectFit;
+    decor.transform = CGAffineTransformMakeRotation(-0.2);
+    decor.translatesAutoresizingMaskIntoConstraints = NO;
+    [card addSubview:decor];
+
     UILabel *title = [UILabel new];
-    title.text = WQLocalizedNullable(@"All your containers, in one place.");
-    title.font = [UIFont preferredFontForTextStyle:UIFontTextStyleTitle2];
-    title.adjustsFontForContentSizeCategory = YES;
-    title.textColor = UIColor.labelColor;
-    title.numberOfLines = 0;
-    title.maximumContentSizeCategory = UIContentSizeCategoryAccessibilityLarge;
+    UIFont *base = [UIFont systemFontOfSize:34 weight:UIFontWeightHeavy];
+    UIFontDescriptor *rounded = [base.fontDescriptor fontDescriptorWithDesign:UIFontDescriptorSystemDesignRounded];
+    title.font = rounded ? [UIFont fontWithDescriptor:rounded size:34] : base;
+    title.text = @"DMFILES";
+    title.textColor = UIColor.whiteColor;
 
     _heroSubtitle = [UILabel new];
-    _heroSubtitle.font = [UIFont preferredFontForTextStyle:UIFontTextStyleCaption1];
-    _heroSubtitle.adjustsFontForContentSizeCategory = YES;
-    _heroSubtitle.textColor = UIColor.secondaryLabelColor;
+    _heroSubtitle.font = [UIFont monospacedSystemFontOfSize:11 weight:UIFontWeightMedium];
+    _heroSubtitle.textColor = [UIColor.whiteColor colorWithAlphaComponent:0.85];
     _heroSubtitle.numberOfLines = 2;
     _heroSubtitle.text = wq_device_line();
 
-    UIButtonConfiguration *quickCfg = [UIButtonConfiguration tintedButtonConfiguration];
+    __weak typeof(self) weakSelf = self;
+    UIButtonConfiguration *quickCfg = [UIButtonConfiguration plainButtonConfiguration];
     quickCfg.attributedTitle = WQPrismButtonTitle(WQLocalizedNullable(@"Quick Check"));
     quickCfg.image = [UIImage systemImageNamed:@"arrow.clockwise"];
     quickCfg.imagePadding = 5;
-    quickCfg.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
     quickCfg.buttonSize = UIButtonConfigurationSizeSmall;
-    __weak typeof(self) weakSelf = self;
-    _quickButton = [UIButton buttonWithConfiguration:quickCfg primaryAction:[UIAction actionWithHandler:^(UIAction *__unused a) {
+    quickCfg.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
+    quickCfg.baseForegroundColor = UIColor.whiteColor;
+    quickCfg.background.backgroundColor = [UIColor.whiteColor colorWithAlphaComponent:0.22];
+    _quickButton = [UIButton buttonWithConfiguration:quickCfg primaryAction:[UIAction actionWithHandler:^(UIAction *__unused x) {
         [weakSelf runHealthCheck];
     }]];
-    _quickButton.tintColor = wq_theme_accent();
-    [NSNotificationCenter.defaultCenter addObserverForName:WQThemeChangedNotification object:nil queue:NSOperationQueue.mainQueue
-                                                usingBlock:^(NSNotification *__unused n) {
-        typeof(self) me = weakSelf;
-        if (me) me->_quickButton.tintColor = wq_theme_accent();
-    }];
 
-    UIButtonConfiguration *logCfg = [UIButtonConfiguration plainButtonConfiguration];
+    UIButtonConfiguration *logCfg = [quickCfg copy];
     logCfg.attributedTitle = WQPrismButtonTitle(WQLocalizedNullable(@"Log"));
     logCfg.image = [UIImage systemImageNamed:@"doc.plaintext"];
-    logCfg.imagePadding = 5;
-    logCfg.buttonSize = UIButtonConfigurationSizeSmall;
-    logCfg.baseForegroundColor = UIColor.secondaryLabelColor;
-    UIButton *logButton = [UIButton buttonWithConfiguration:logCfg primaryAction:[UIAction actionWithHandler:^(UIAction *__unused a) {
+    UIButton *logButton = [UIButton buttonWithConfiguration:logCfg primaryAction:[UIAction actionWithHandler:^(UIAction *__unused x) {
         [weakSelf openLog];
     }]];
 
+    UIButtonConfiguration *chip = [quickCfg copy];
+    chip.image = dm_telegram_icon(18);
+    chip.attributedTitle = WQPrismButtonTitle(@"t.me/didierxit7");
+    UIButton *telegram = [UIButton buttonWithConfiguration:chip primaryAction:[UIAction actionWithHandler:^(UIAction *__unused x) {
+        dm_open_telegram();
+    }]];
+
     UIStackView *buttons = [[UIStackView alloc] initWithArrangedSubviews:@[_quickButton, logButton]];
-    buttons.axis = UILayoutConstraintAxisHorizontal;
     buttons.spacing = 8;
-    buttons.alignment = UIStackViewAlignmentCenter;
 
-    UIStackView *text = [[UIStackView alloc] initWithArrangedSubviews:@[_statusPill, title, _heroSubtitle, buttons]];
-    text.axis = UILayoutConstraintAxisVertical;
-    text.alignment = UIStackViewAlignmentLeading;
-    text.spacing = 8;
-
-    WQPrismIconTile *shield = [[WQPrismIconTile alloc] initWithSymbol:@"checkmark.shield.fill" tone:@"mint" size:58];
-    [shield setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
-
-    UIStackView *row = [[UIStackView alloc] initWithArrangedSubviews:@[text, shield]];
-    row.axis = UILayoutConstraintAxisHorizontal;
-    row.alignment = UIStackViewAlignmentCenter;
-    row.spacing = 12;
-    row.translatesAutoresizingMaskIntoConstraints = NO;
-    [glass.contentView addSubview:row];
+    UIStackView *column = [[UIStackView alloc] initWithArrangedSubviews:@[title, _heroSubtitle, _statusPill, buttons, telegram]];
+    column.axis = UILayoutConstraintAxisVertical;
+    column.alignment = UIStackViewAlignmentLeading;
+    column.spacing = 8;
+    column.translatesAutoresizingMaskIntoConstraints = NO;
+    [card addSubview:column];
     [NSLayoutConstraint activateConstraints:@[
-        [row.topAnchor constraintEqualToAnchor:glass.contentView.topAnchor constant:16],
-        [row.bottomAnchor constraintEqualToAnchor:glass.contentView.bottomAnchor constant:-16],
-        [row.leadingAnchor constraintEqualToAnchor:glass.contentView.leadingAnchor constant:16],
-        [row.trailingAnchor constraintEqualToAnchor:glass.contentView.trailingAnchor constant:-16],
+        [column.topAnchor constraintEqualToAnchor:card.topAnchor constant:22],
+        [column.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-18],
+        [column.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:18],
+        [column.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-18],
+        [decor.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:28],
+        [decor.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:34],
+        [decor.widthAnchor constraintEqualToConstant:170],
+        [decor.heightAnchor constraintEqualToConstant:170],
     ]];
 
-    [_contentStack addArrangedSubview:glass];
+    [_contentStack addArrangedSubview:card];
     [self updateHealthUI];
 }
 
@@ -7454,6 +7455,12 @@ static void wq_present_go_to_path(UIViewController *host, void (^openFolder)(NSS
     }]];
 
     UIStackView *links = [[UIStackView alloc] initWithArrangedSubviews:@[github, x]];
+    UIButtonConfiguration *tgCfg = [linkCfg copy];
+    tgCfg.title = @"Telegram";
+    tgCfg.image = dm_telegram_icon(16);
+    [links insertArrangedSubview:[UIButton buttonWithConfiguration:tgCfg primaryAction:[UIAction actionWithHandler:^(UIAction *__unused a) {
+        dm_open_telegram();
+    }]] atIndex:0];
     links.axis = UILayoutConstraintAxisHorizontal;
     links.spacing = 12;
     links.alignment = UIStackViewAlignmentCenter;
@@ -7899,7 +7906,7 @@ static void wq_present_go_to_path(UIViewController *host, void (^openFolder)(NSS
         _statusLabel.text = WQLocalizedNullable(@"Access check passed.");
     }
     _statusLabel.textColor = tint;
-    _statusPill.backgroundColor = [tint colorWithAlphaComponent:0.13];
+    _statusPill.backgroundColor = [UIColor.systemBackgroundColor colorWithAlphaComponent:0.92];
     _heroSubtitle.text = _appGroupName.length
         ? [NSString stringWithFormat:@"%@\n%@", wq_device_line(), _appGroupName]
         : [NSString stringWithFormat:@"%@\n%@", wq_device_line(), WQLocalizedNullable(@"No App Group")];
@@ -8683,7 +8690,7 @@ static void wq_setup_hotdog_carrier(UIViewController *host, UIView *source, void
 - (instancetype)init
 {
     if ((self = [super initWithStyle:UITableViewStyleInsetGrouped])) {
-        self.title = WQLocalizedNullable(@"WQ Files");
+        self.title = @"DMFILES";
         [self rebuildLocations];
     }
     return self;
@@ -8876,7 +8883,7 @@ static void wq_setup_hotdog_carrier(UIViewController *host, UIView *source, void
     UIView *footer = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 320, 128)];
     UILabel *by = [UILabel new];
     NSDictionary *info = NSBundle.mainBundle.infoDictionary;
-    by.text = WQLocalizedFormat(@"WQ Files %@ (%@) by kolbicz",
+    by.text = WQLocalizedFormat(@"DMFILES %@ (%@) · basado en WQ Files de kolbicz",
                info[@"CFBundleShortVersionString"] ?: @"?", wq_app_build_tag());
     by.font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
     by.textColor = UIColor.secondaryLabelColor;
@@ -8893,6 +8900,7 @@ static void wq_setup_hotdog_carrier(UIViewController *host, UIView *source, void
         }]];
     };
     UIStackView *links = [[UIStackView alloc] initWithArrangedSubviews:@[
+        link(@"Telegram", @"paperplane.fill", @"https://t.me/didierxit7"),
         link(@"GitHub", @"chevron.left.forwardslash.chevron.right", @"https://github.com/kolbicz"),
         link(@"@_kolbicz", @"at", @"https://x.com/_kolbicz"),
     ]];
@@ -9171,7 +9179,7 @@ static void wq_setup_hotdog_carrier(UIViewController *host, UIView *source, void
 - (void)viewDidLoad
 {
     [super viewDidLoad];
-    self.title = WQLocalizedNullable(@"WQ Files");
+    self.title = @"DMFILES";
     self.navigationController.navigationBar.prefersLargeTitles = YES;
     self.tableView.tableHeaderView = wq_device_header(self.view.bounds.size.width);
 }

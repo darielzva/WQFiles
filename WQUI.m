@@ -7,6 +7,7 @@
 #import "WQUI.h"
 #import "WQScanTask.h"
 #import "WQTheme.h"
+#import "DMStyle.h"
 #import "WQAccess.h"
 #import "WQLaunchServices.h"
 #import "WQStoreIconsSupport.h"
@@ -54,7 +55,7 @@ NSString *wq_app_build_tag(void)
 NSString *wq_app_version_line(void)
 {
     NSDictionary *info = NSBundle.mainBundle.infoDictionary;
-    return [NSString stringWithFormat:@"WQ Files %@ (%@)", info[@"CFBundleShortVersionString"] ?: @"?", wq_app_build_tag()];
+    return [NSString stringWithFormat:@"DMFILES %@ (%@)", info[@"CFBundleShortVersionString"] ?: @"?", wq_app_build_tag()];
 }
 
 const CGFloat kWQDeviceStripHeight = 46;
@@ -1387,7 +1388,7 @@ WQPrismPalette *wq_prism_palette(BOOL dark)
 
 UIView *wq_prism_background_view(void)
 {
-    return [[WQPrismBackgroundView alloc] initWithFrame:CGRectZero];
+    return dm_background_view();
 }
 
 void wq_prism_install_background(UIViewController *vc)
