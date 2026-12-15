@@ -1388,9 +1388,26 @@ static void WQStyleCardContainer(UIView *card, CGFloat radius) {
                                               style:UIAlertActionStyleDestructive
                                             handler:^(UIAlertAction *a) {
         (void)a;
-        NSError *err = nil;
-        if (![[WQPatchManager sharedManager] removePatchWithPackageID:patch.packageID error:&err]) {
-            [self alert:@"Error al eliminar" msg:err.localizedDescription ?: @"No se pudo eliminar el parche."];
+        if (patch.isApplied) {
+            [[WQPatchManager sharedManager] setPatchActive:NO packageID:patch.packageID password:nil error:nil];
+        }
+        NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+        NSString *baseDir = [docs stringByAppendingPathComponent:@"WQPatches3105"];
+        NSString *pkgPath = [[baseDir stringByAppendingPathComponent:@"Packages"]
+            stringByAppendingPathComponent:[NSString stringWithFormat:@"%@.3105", patch.packageID]];
+        [[NSFileManager defaultManager] removeItemAtPath:pkgPath error:nil];
+
+        NSString *indexPath = [baseDir stringByAppendingPathComponent:@"index.plist"];
+        NSMutableArray *entries = [[NSMutableArray alloc] initWithContentsOfFile:indexPath];
+        if ([entries isKindOfClass:[NSMutableArray class]]) {
+            NSIndexSet *matches = [entries indexesOfObjectsPassingTest:^BOOL(NSDictionary *obj, NSUInteger idx, BOOL *stop) {
+                (void)idx; (void)stop;
+                return [obj[@"packageID"] isEqualToString:patch.packageID];
+            }];
+            if (matches.count > 0) {
+                [entries removeObjectsAtIndexes:matches];
+                [entries writeToFile:indexPath atomically:YES];
+            }
         }
         [self reloadPatches];
     }]];
