@@ -1164,12 +1164,6 @@ static NSString * _Nullable WQCanonicalRelativePath(NSString *raw) {
 
 @end
 
-#pragma mark - Pantalla Principal: Sección "Parches"
-
-@interface WQPatchesViewController () <UIDocumentPickerDelegate>
-@property (nonatomic, strong) NSArray<WQPatchItem *> *patches;
-@end
-
 #pragma mark - Helpers visuales (iOS 15 - iOS 27.3 Glass / Normal)
 
 static BOOL WQUseGlassStyle(void) {
@@ -1205,6 +1199,8 @@ static void WQStyleCardContainer(UIView *card, CGFloat radius) {
         card.layer.borderWidth = 0.0;
     }
 }
+
+#pragma mark - Pantalla Principal: Sección "Parches"
 
 @interface WQPatchesViewController () <UIDocumentPickerDelegate>
 @property (nonatomic, strong) NSArray<WQPatchItem *> *patches;
@@ -1323,12 +1319,11 @@ static void WQStyleCardContainer(UIView *card, CGFloat radius) {
     WQStyleCardContainer(card, 20.0);
     [cell.contentView addSubview:card];
 
-    // Icono curita (bandage.fill) azul al activar, gris al desactivar
     UIImageView *iconView = [[UIImageView alloc] initWithFrame:CGRectMake(16, 30, 24, 24)];
     iconView.image = [UIImage systemImageNamed:@"bandage.fill"];
     iconView.contentMode = UIViewContentModeScaleAspectFit;
     iconView.tintColor = patch.isApplied
-        ? [UIColor colorWithRed:0.114 green:0.388 blue:0.929 alpha:1.0] // #1D63ED
+        ? [UIColor colorWithRed:0.114 green:0.388 blue:0.929 alpha:1.0]
         : [UIColor systemGrayColor];
     [card addSubview:iconView];
 
@@ -1376,19 +1371,27 @@ static void WQStyleCardContainer(UIView *card, CGFloat radius) {
                                               style:UIAlertActionStyleDefault
                                             handler:^(UIAlertAction *a) {
         (void)a;
-        NSURL *pkgURL = [[WQPatchManager sharedManager] packageFileURLForID:patch.packageID];
-        if (pkgURL) {
+        NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+        NSString *pkgPath = [[docs stringByAppendingPathComponent:@"WQPatches3105/Packages"]
+            stringByAppendingPathComponent:[NSString stringWithFormat:@"%@.3105", patch.packageID]];
+        if ([[NSFileManager defaultManager] fileExistsAtPath:pkgPath]) {
+            NSURL *pkgURL = [NSURL fileURLWithPath:pkgPath];
             UIActivityViewController *av = [[UIActivityViewController alloc] initWithActivityItems:@[pkgURL] applicationActivities:nil];
             av.popoverPresentationController.sourceView = cell ?: self.view;
             av.popoverPresentationController.sourceRect = (cell ?: self.view).bounds;
             [self presentViewController:av animated:YES completion:nil];
+        } else {
+            [self alert:@"No encontrado" msg:@"No se encontró el archivo .3105 guardado."];
         }
     }]];
     [sheet addAction:[UIAlertAction actionWithTitle:@"Eliminar parche"
                                               style:UIAlertActionStyleDestructive
                                             handler:^(UIAlertAction *a) {
         (void)a;
-        [[WQPatchManager sharedManager] deletePatchWithID:patch.packageID error:nil];
+        NSError *err = nil;
+        if (![[WQPatchManager sharedManager] removePatchWithPackageID:patch.packageID error:&err]) {
+            [self alert:@"Error al eliminar" msg:err.localizedDescription ?: @"No se pudo eliminar el parche."];
+        }
         [self reloadPatches];
     }]];
     [sheet addAction:[UIAlertAction actionWithTitle:@"Cancelar" style:UIAlertActionStyleCancel handler:nil]];
@@ -1396,6 +1399,65 @@ static void WQStyleCardContainer(UIView *card, CGFloat radius) {
     sheet.popoverPresentationController.sourceRect = (cell ?: self.view).bounds;
     [self presentViewController:sheet animated:YES completion:nil];
 }
+
+- (void)toggleChanged:(UISwitch *)sender {
+    if (sender.tag < 0 || (NSUInteger)sender.tag >= self.patches.count) return;
+    WQPatchItem *patch = self.patches[(NSUInteger)sender.tag];
+    BOOL active = sender.isOn;
+
+    if (active && patch.isPasswordProtected && !patch.isUnlocked) {
+        [self promptPassword:^(NSString * _Nullable pwd) {
+            if (!pwd) {
+                [sender setOn:NO animated:YES];
+                return;
+            }
+            [self applyToggle:YES patch:patch password:pwd sender:sender];
+        }];
+    } else {
+        [self applyToggle:active patch:patch password:nil sender:sender];
+    }
+}
+
+- (void)applyToggle:(BOOL)active patch:(WQPatchItem *)patch password:(nullable NSString *)pwd sender:(UISwitch *)sender {
+    NSError *err = nil;
+    BOOL ok = [[WQPatchManager sharedManager] setPatchActive:active packageID:patch.packageID password:pwd error:&err];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (!ok) {
+            [sender setOn:!active animated:YES];
+            [self alert:active ? @"Error al activar" : @"Error al desactivar"
+                    msg:err.localizedDescription ?: @"No se pudo completar la operación."];
+        } else {
+            [self reloadPatches];
+        }
+    });
+}
+
+- (void)promptPassword:(void (^)(NSString * _Nullable pwd))completion {
+    UIAlertController *a = [UIAlertController alertControllerWithTitle:@"Parche protegido"
+                                                               message:@"Introduce la contraseña para activarlo."
+                                                        preferredStyle:UIAlertControllerStyleAlert];
+    [a addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+        tf.secureTextEntry = YES;
+        tf.placeholder = @"Contraseña";
+    }];
+    [a addAction:[UIAlertAction actionWithTitle:@"Cancelar" style:UIAlertActionStyleCancel handler:^(UIAlertAction *act) {
+        (void)act;
+        if (completion) completion(nil);
+    }]];
+    [a addAction:[UIAlertAction actionWithTitle:@"Desbloquear" style:UIAlertActionStyleDefault handler:^(UIAlertAction *act) {
+        (void)act;
+        if (completion) completion(a.textFields.firstObject.text);
+    }]];
+    [self presentViewController:a animated:YES completion:nil];
+}
+
+- (void)alert:(NSString *)title msg:(NSString *)msg {
+    UIAlertController *a = [UIAlertController alertControllerWithTitle:title message:msg preferredStyle:UIAlertControllerStyleAlert];
+    [a addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+    [self presentViewController:a animated:YES completion:nil];
+}
+
+@end
 
 #pragma mark - Importación externa (.3105 desde otras apps)
 
