@@ -848,7 +848,7 @@ static NSString * _Nullable WQCanonicalRelativePath(NSString *raw) {
     return YES;
 }
 
-#pragma mark - Descubrimiento de contenedores instalados
+#pragma mark - Descubrimiento seguro de contenedores instalados
 
 - (nullable NSString *)readBundleIDInContainer:(NSString *)containerPath {
     NSArray<NSString *> *metaFiles = @[
@@ -858,9 +858,11 @@ static NSString * _Nullable WQCanonicalRelativePath(NSString *raw) {
     for (NSString *meta in metaFiles) {
         NSString *plistPath = [containerPath stringByAppendingPathComponent:meta];
         NSDictionary *dict = [NSDictionary dictionaryWithContentsOfFile:plistPath];
-        NSString *bid = dict[@"MCMMetadataIdentifier"];
-        if ([bid isKindOfClass:[NSString class]] && bid.length > 0) {
-            return bid;
+        if ([dict isKindOfClass:[NSDictionary class]]) {
+            NSString *bid = dict[@"MCMMetadataIdentifier"];
+            if ([bid isKindOfClass:[NSString class]] && bid.length > 0) {
+                return bid;
+            }
         }
     }
     return nil;
@@ -868,40 +870,24 @@ static NSString * _Nullable WQCanonicalRelativePath(NSString *raw) {
 
 - (NSArray<NSString *> *)allApplicationContainerPaths {
     NSMutableOrderedSet<NSString *> *paths = [NSMutableOrderedSet orderedSet];
-
     NSArray<NSString *> *folders = [self.fm contentsOfDirectoryAtPath:kWQAppContainersRoot error:nil];
     for (NSString *folder in folders) {
-        [paths addObject:[kWQAppContainersRoot stringByAppendingPathComponent:folder]];
-    }
-
-    NSArray<NSString *> *(*lsProvider)(void) = dlsym(RTLD_DEFAULT, "wq_ls_container_paths");
-    if (lsProvider) {
-        for (NSString *p in (lsProvider() ?: @[])) {
-            if ([p containsString:@"/Containers/Data/Application/"]) {
-                [paths addObject:p];
-            }
+        if (folder.length > 0) {
+            [paths addObject:[kWQAppContainersRoot stringByAppendingPathComponent:folder]];
         }
     }
     return [paths array];
 }
 
 - (nullable NSString *)resolveBundleIDAtContainerPath:(NSString *)containerPath {
-    NSString *bid = [self readBundleIDInContainer:containerPath];
-    if (bid.length > 0) return bid;
-
-    NSString *(*labelResolver)(NSString *) = dlsym(RTLD_DEFAULT, "wq_bundle_id_for_container");
-    if (labelResolver) {
-        NSString *resolved = labelResolver(containerPath);
-        if ([resolved isKindOfClass:[NSString class]] && resolved.length > 0 && ![resolved hasPrefix:@"/"]) {
-            return resolved;
-        }
-    }
-    return nil;
+    return [self readBundleIDInContainer:containerPath];
 }
 
 - (nullable NSString *)resolveContainerPathForBundleID:(NSString *)bundleID {
+    if (bundleID.length == 0) return nil;
     for (NSString *full in [self allApplicationContainerPaths]) {
-        if ([[self resolveBundleIDAtContainerPath:full] isEqualToString:bundleID]) {
+        NSString *found = [self resolveBundleIDAtContainerPath:full];
+        if ([found isEqualToString:bundleID]) {
             return WQCanonicalPath(full);
         }
     }
@@ -916,7 +902,6 @@ static NSString * _Nullable WQCanonicalRelativePath(NSString *raw) {
     }
     return [[bids allObjects] sortedArrayUsingSelector:@selector(localizedCaseInsensitiveCompare:)];
 }
-
 @end
 
 #pragma mark - Pantalla de Detalle (Contenido del .3105)
@@ -1296,15 +1281,16 @@ static NSString * _Nullable WQCanonicalRelativePath(NSString *raw) {
 - (void)applyToggle:(BOOL)active patch:(WQPatchItem *)patch password:(nullable NSString *)pwd sender:(UISwitch *)sender {
     NSError *err = nil;
     BOOL ok = [[WQPatchManager sharedManager] setPatchActive:active packageID:patch.packageID password:pwd error:&err];
-    if (!ok) {
-        [sender setOn:!active animated:YES];
-        [self alert:active ? @"Error al activar" : @"Error al desactivar"
-                msg:err.localizedDescription ?: @"No se pudo completar la operación."];
-    } else {
-        [self reloadPatches];
-    }
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (!ok) {
+            [sender setOn:!active animated:YES];
+            [self alert:active ? @"Error al activar" : @"Error al desactivar"
+                    msg:err.localizedDescription ?: @"No se pudo completar la operación."];
+        } else {
+            [self reloadPatches];
+        }
+    });
 }
-
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
     if (self.patches.count == 0) return;
