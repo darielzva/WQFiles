@@ -24,6 +24,7 @@
 #import "WQDir.h"
 #import "WQApps.h"
 #import "WQPatch3105.h"
+#import "WQPatch3105.m"
 #import "WQCache.h"
 #import "WQCacheSafety.h"
 #import "WQCore.h"
