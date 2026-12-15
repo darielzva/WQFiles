@@ -35,7 +35,7 @@ extern CCCryptorStatus CCCryptorGCMOneshotDecrypt(
 
 static NSString * const kWQPatchErrorDomain = @"cz.kolbi.wqfiles.patch3105";
 static const char kWQPatchMagicBytes[10] = { '3', '1', '0', '5', 'P', 'A', 'T', 'C', 'H', '\0' };
-// Formato .dm, el de la app antigua de DM:y un ZIP con una carpeta
+// Formato .dm, el de la app antigua de DMFILES: un ZIP con una carpeta
 // <NombreDelParche>/patch.json + los archivos como "<indice>_<nombre>".
 // (Se sigue aceptando al importar el binario "/DMPATCH" de la versión
 // anterior de este formato, por compatibilidad.)
@@ -567,11 +567,6 @@ static NSString * _Nullable WQCanonicalRelativePath(NSString *raw) {
         [bundleSet addObject:b];
     }
     NSArray<NSString *> *bundles = [bundleSet array];
-
-    NSString *projectID = [[NSUUID UUID] UUIDString];
-    NSString *ruleID = [[NSUUID UUID] UUIDString];
-    NSInteger schemaVersion = 3;
-    double nowRef = [NSDate timeIntervalSinceReferenceDate];
 
     NSString *projectID = [[NSUUID UUID] UUIDString];
     NSInteger schemaVersion = 3;
@@ -1616,7 +1611,7 @@ static NSString * _Nullable WQCanonicalRelativePath(NSString *raw) {
             pf.autocorrectionType = UITextAutocorrectionTypeNo;
             [self.bundleFields addObject:bf];
             [self.relPathFields addObject:pf];
-            [self.fileURLs addObject:NSNull.new];
+            [self.fileURLs addObject:(id)NSNull.new];
         }
     }
 }
