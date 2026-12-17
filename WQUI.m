@@ -437,7 +437,9 @@ static BOOL gStoreFlushScheduled, gStorePreloaded;
 
 BOOL wq_store_icons_enabled(void)
 {
-    return [NSUserDefaults.standardUserDefaults boolForKey:WQStoreIconsPref];
+    // Activado por defecto: solo se apaga si el usuario lo desactiva.
+    id stored = [NSUserDefaults.standardUserDefaults objectForKey:WQStoreIconsPref];
+    return stored ? [stored boolValue] : YES;
 }
 
 static NSCache<NSString *, UIImage *> *wq_icon_cache(void);
