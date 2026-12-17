@@ -1555,7 +1555,7 @@ static NSString * _Nullable WQCanonicalRelativePath(NSString *raw) {
 
 #pragma mark - Pantalla para Crear un Parche .3105
 
-@interface WQCreatePatchViewController : UITableViewController <UIDocumentPickerDelegate>
+@interface WQCreatePatchViewController : UITableViewController <UIDocumentPickerDelegate, WQPatchRoutePickerDelegate>
 @property (nonatomic, copy, nullable) void (^onCreated)(NSURL * _Nullable dmURL);
 @property (nonatomic) BOOL createAsDM;   // NO: .3105 | YES: .dm (/DMPATCH)
 @property (nonatomic) BOOL twoRules;     // YES: formulario de 2 reglas
@@ -1563,6 +1563,7 @@ static NSString * _Nullable WQCanonicalRelativePath(NSString *raw) {
 @property (nonatomic, strong) NSMutableArray<UITextField *> *relPathFields;
 @property (nonatomic, strong) NSMutableArray<NSURL *> *fileURLs;   // NSNull cuando no se ha elegido
 @property (nonatomic) NSUInteger pickingIndex;
+@property (nonatomic) NSUInteger routingIndex;   // regla a la que va la ruta de "Buscar ruta"
 @property (nonatomic, strong) UITextField *nameField;
 @property (nonatomic, strong) UITextField *authorField;
 @property (nonatomic, strong) UITextField *bundleField;
@@ -1736,7 +1737,7 @@ static NSString * _Nullable WQCanonicalRelativePath(NSString *raw) {
     if (self.twoRules) {
         if (section == 0) return 2;
         if (section == 3) return 2;
-        return 3;   // Bundle ID, Ruta relativa, Archivo nuevo
+        return 4;   // Buscar ruta, Bundle ID, Ruta relativa, Archivo nuevo
     }
     if (section == 0) return 2;
     if (section == 1) return 4;
@@ -1753,9 +1754,14 @@ static NSString * _Nullable WQCanonicalRelativePath(NSString *raw) {
         } else if (indexPath.section == 1 || indexPath.section == 2) {
             NSUInteger ri = (NSUInteger)indexPath.section - 1;
             if (indexPath.row == 0) {
+                cell.textLabel.text = @"Buscar ruta";
+                cell.textLabel.textColor = self.view.tintColor;
+                cell.imageView.image = [UIImage systemImageNamed:@"magnifyingglass"];
+                cell.selectionStyle = UITableViewCellSelectionStyleDefault;
+            } else if (indexPath.row == 1) {
                 cell.textLabel.text = @"Bundle ID";
                 cell.accessoryView = self.bundleFields[ri];
-            } else if (indexPath.row == 1) {
+            } else if (indexPath.row == 2) {
                 cell.textLabel.text = @"Ruta relativa";
                 cell.accessoryView = self.relPathFields[ri];
             } else {
@@ -1783,8 +1789,9 @@ static NSString * _Nullable WQCanonicalRelativePath(NSString *raw) {
             cell.textLabel.text = @"Bundle ID";
             cell.accessoryView = self.bundleField;
         } else if (indexPath.row == 1) {
-            cell.textLabel.text = @"Seleccionar app instalada...";
+            cell.textLabel.text = @"Buscar ruta";
             cell.textLabel.textColor = self.view.tintColor;
+            cell.imageView.image = [UIImage systemImageNamed:@"magnifyingglass"];
             cell.selectionStyle = UITableViewCellSelectionStyleDefault;
         } else if (indexPath.row == 2) {
             cell.textLabel.text = @"Ruta relativa";
@@ -1809,20 +1816,13 @@ static NSString * _Nullable WQCanonicalRelativePath(NSString *raw) {
 
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
-    if (self.twoRules && (indexPath.section == 1 || indexPath.section == 2) && indexPath.row == 2) {
-        [self pickFileAtIndex:(NSUInteger)indexPath.section - 1];
+    if (self.twoRules && (indexPath.section == 1 || indexPath.section == 2)) {
+        if (indexPath.row == 0) [self browseRouteForIndex:(NSUInteger)indexPath.section - 1];
+        else if (indexPath.row == 3) [self pickFileAtIndex:(NSUInteger)indexPath.section - 1];
         return;
     }
     if (indexPath.section == 1 && indexPath.row == 1) {
-        NSArray<NSString *> *bids = [[WQPatchManager sharedManager] installedAppBundleIdentifiers];
-        UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"Apps instaladas" message:nil preferredStyle:UIAlertControllerStyleActionSheet];
-        for (NSString *bid in bids) {
-            [sheet addAction:[UIAlertAction actionWithTitle:bid style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
-                self.bundleField.text = bid;
-            }]];
-        }
-        [sheet addAction:[UIAlertAction actionWithTitle:@"Cancelar" style:UIAlertActionStyleCancel handler:nil]];
-        [self presentViewController:sheet animated:YES completion:nil];
+        [self browseRouteForIndex:0];
     } else if (indexPath.section == 1 && indexPath.row == 3) {
         // UTTypeData + asCopy:YES (como el importador, que sí funciona):
         // con UTTypeItem sin copia el selector no devolvía el archivo a la app.
@@ -1833,6 +1833,29 @@ static NSString * _Nullable WQCanonicalRelativePath(NSString *raw) {
         picker.delegate = self;
         [self presentViewController:picker animated:YES completion:nil];
     }
+}
+
+// "Buscar ruta": abre la lista de apps (App Data); entras a la app, buscas el
+// archivo que vas a parchear y lo tocas. Eso rellena Bundle ID y Ruta relativa
+// (de la regla indicada); luego solo falta elegir el archivo nuevo.
+- (void)browseRouteForIndex:(NSUInteger)index {
+    self.routingIndex = index;
+    [self.view endEditing:YES];
+    WQDirViewController *dir = [[WQDirViewController alloc]
+        initWithPath:@"/private/var/mobile/Containers/Data/Application" title:@"Apps"];
+    dir.patchRoutePickerDelegate = self;
+    dir.navigationItem.prompt = @"Busca la app y toca el archivo que vas a parchear";
+    [self.navigationController pushViewController:dir animated:YES];
+}
+
+- (void)patchRoutePickerDidSelectPath:(NSString *)relativePath bundleID:(NSString *)bundleID {
+    NSUInteger i = self.routingIndex;
+    UITextField *bundleTF = self.twoRules ? self.bundleFields[i] : self.bundleField;
+    UITextField *pathTF = self.twoRules ? self.relPathFields[i] : self.relPathField;
+    pathTF.text = relativePath;
+    if (bundleID.length) bundleTF.text = bundleID;
+    [self.navigationController popToViewController:self animated:YES];
+    [self.tableView reloadData];
 }
 
 - (void)pickFileAtIndex:(NSUInteger)index {
@@ -1850,7 +1873,7 @@ static NSString * _Nullable WQCanonicalRelativePath(NSString *raw) {
     if (!urls.firstObject) return;
     if (self.twoRules) {
         self.fileURLs[self.pickingIndex] = urls.firstObject;
-        [self.tableView reloadRowsAtIndexPaths:@[[NSIndexPath indexPathForRow:2 inSection:(NSInteger)self.pickingIndex + 1]] withRowAnimation:UITableViewRowAnimationNone];
+        [self.tableView reloadRowsAtIndexPaths:@[[NSIndexPath indexPathForRow:3 inSection:(NSInteger)self.pickingIndex + 1]] withRowAnimation:UITableViewRowAnimationNone];
         return;
     }
     self.selectedFileURL = urls.firstObject;
