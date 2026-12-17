@@ -277,8 +277,12 @@ static NSString * _Nullable WQCanonicalRelativePath(NSString *raw) {
         return nil;
     }
     NSInteger version = [env[@"schemaVersion"] integerValue];
-    if (version < 1 || version > 3) {
-        if (error) *error = WQPatchErr(3, @"Versión de esquema .3105 no soportada.");
+    // Esquemas 1-3: los de esta app. 4 en adelante: paquetes de versiones más
+    // nuevas del formato (mismo sobre y cifrado AES-GCM; el AAD usa la versión
+    // del propio archivo, así que no hace falta conocerla). Lo que esta app no
+    // sabe aplicar se rechaza regla por regla en decodeProjectFromData.
+    if (version < 1 || version > 99) {
+        if (error) *error = WQPatchErr(3, [NSString stringWithFormat:@"Versión de esquema .3105 no soportada (v%ld).", (long)version]);
         return nil;
     }
     NSData *fingerprint = env[@"keyFingerprint"];
@@ -353,6 +357,23 @@ static NSString * _Nullable WQCanonicalRelativePath(NSString *raw) {
     }
 
     NSArray<NSDictionary *> *rules = project[@"rules"] ?: @[];
+    // Esquemas nuevos pueden traer reglas o ajustes que esta app no sabe
+    // aplicar: se rechazan en vez de aplicar el parche a medias.
+    // ("directories" no hace falta: al aplicar se crean las carpetas intermedias).
+    NSArray *settings = project[@"settings"];
+    if ([settings isKindOfClass:[NSArray class]] && settings.count > 0) {
+        if (error) *error = WQPatchErr(3, @"Este parche usa ajustes que esta versión no soporta.");
+        return nil;
+    }
+    for (NSDictionary *rule in rules) {
+        NSString *op = rule[@"operation"];
+        NSString *kind = rule[@"containerKind"];
+        if (([op isKindOfClass:[NSString class]] && ![op isEqualToString:@"replace"]) ||
+            ([kind isKindOfClass:[NSString class]] && ![kind isEqualToString:@"application"])) {
+            if (error) *error = WQPatchErr(3, @"Este parche usa reglas que esta versión no soporta.");
+            return nil;
+        }
+    }
     for (NSDictionary *rule in rules) {
         NSString *rID = rule[@"id"];
         NSData *repData = rule[@"replacementData"];
