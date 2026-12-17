@@ -1555,6 +1555,8 @@ static NSString * _Nullable WQCanonicalRelativePath(NSString *raw) {
 
 #pragma mark - Pantalla para Crear un Parche .3105
 
+static NSArray<NSDictionary *> *WQPatchPresets(void);
+
 @interface WQCreatePatchViewController : UITableViewController <UIDocumentPickerDelegate, WQPatchRoutePickerDelegate>
 @property (nonatomic, copy, nullable) void (^onCreated)(NSURL * _Nullable dmURL);
 @property (nonatomic) BOOL createAsDM;   // NO: .3105 | YES: .dm (/DMPATCH)
@@ -1720,7 +1722,13 @@ static NSString * _Nullable WQCanonicalRelativePath(NSString *raw) {
     [self presentViewController:a animated:YES completion:nil];
 }
 
-- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return self.twoRules ? 4 : 3; }
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 4; }
+
+// Una regla: 0 = rutas predefinidas, 1 = información, 2 = destino y archivo,
+// 3 = seguridad. Dos reglas: 0 = información, 1 y 2 = cada regla, 3 = seguridad.
+- (BOOL)isRuleSection:(NSInteger)section {
+    return self.twoRules ? (section == 1 || section == 2) : section == 2;
+}
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
     if (self.twoRules) {
@@ -1728,49 +1736,44 @@ static NSString * _Nullable WQCanonicalRelativePath(NSString *raw) {
         if (section == 3) return @"Seguridad";
         return [NSString stringWithFormat:@"Regla %ld", (long)section];
     }
-    if (section == 0) return @"Información";
-    if (section == 1) return @"Destino y archivo";
-    return @"Seguridad";
+    switch (section) {
+        case 0: return @"Rutas predefinidas";
+        case 1: return @"Información";
+        case 2: return @"Destino y archivo";
+        default: return @"Seguridad";
+    }
 }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    if (self.twoRules) {
-        if (section == 0) return 2;
-        if (section == 3) return 2;
-        return 4;   // Buscar ruta, Bundle ID, Ruta relativa, Archivo nuevo
-    }
-    if (section == 0) return 2;
-    if (section == 1) return 4;
+    if (self.twoRules) return [self isRuleSection:section] ? 5 : 2;   // Ruta predefinida, Buscar ruta, Bundle ID, Ruta, Archivo
+    if (section == 0) return (NSInteger)WQPatchPresets().count;
+    if (section == 2) return 4;                                       // Buscar ruta, Bundle ID, Ruta, Archivo
     return 2;
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
     UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:nil];
     cell.selectionStyle = UITableViewCellSelectionStyleNone;
-    if (self.twoRules) {
-        if (indexPath.section == 0) {
-            cell.textLabel.text = indexPath.row == 0 ? @"Nombre" : @"Autor";
-            cell.accessoryView = indexPath.row == 0 ? self.nameField : self.authorField;
-        } else if (indexPath.section == 1 || indexPath.section == 2) {
-            NSUInteger ri = (NSUInteger)indexPath.section - 1;
-            if (indexPath.row == 0) {
-                cell.textLabel.text = @"Buscar ruta";
-                cell.textLabel.textColor = self.view.tintColor;
-                cell.imageView.image = [UIImage systemImageNamed:@"magnifyingglass"];
-                cell.selectionStyle = UITableViewCellSelectionStyleDefault;
-            } else if (indexPath.row == 1) {
-                cell.textLabel.text = @"Bundle ID";
-                cell.accessoryView = self.bundleFields[ri];
-            } else if (indexPath.row == 2) {
-                cell.textLabel.text = @"Ruta relativa";
-                cell.accessoryView = self.relPathFields[ri];
-            } else {
-                cell.textLabel.text = @"Archivo nuevo";
-                cell.detailTextLabel.text = [self.fileURLs[ri] isKindOfClass:[NSURL class]] ? [(NSURL *)self.fileURLs[ri] lastPathComponent] : @"Elegir...";
-                cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
-                cell.selectionStyle = UITableViewCellSelectionStyleDefault;
-            }
-        } else {
+    NSInteger section = indexPath.section;
+
+    // Rutas predefinidas (una regla): igual que en Editar parche.
+    if (!self.twoRules && section == 0) {
+        NSDictionary *preset = WQPatchPresets()[(NSUInteger)indexPath.row];
+        UIListContentConfiguration *pc = [UIListContentConfiguration subtitleCellConfiguration];
+        pc.text = preset[@"title"];
+        pc.secondaryText = preset[@"bundleID"];
+        pc.image = [UIImage systemImageNamed:preset[@"symbol"]];
+        pc.imageProperties.tintColor = UIColor.systemBlueColor;
+        cell.contentConfiguration = pc;
+        BOOL selected = [self.bundleField.text isEqualToString:preset[@"bundleID"]]
+                     && [self.relPathField.text isEqualToString:preset[@"path"]];
+        cell.accessoryType = selected ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryNone;
+        cell.selectionStyle = UITableViewCellSelectionStyleDefault;
+        return cell;
+    }
+
+    if (![self isRuleSection:section]) {
+        if (section == 3) {
             if (indexPath.row == 0) {
                 cell.textLabel.text = @"Contraseña";
                 cell.accessoryView = self.passwordField;
@@ -1778,37 +1781,53 @@ static NSString * _Nullable WQCanonicalRelativePath(NSString *raw) {
                 cell.textLabel.text = @"Parche privado (oculta reglas)";
                 cell.accessoryView = self.privateSwitch;
             }
+        } else {
+            cell.textLabel.text = indexPath.row == 0 ? @"Nombre" : @"Autor";
+            cell.accessoryView = indexPath.row == 0 ? self.nameField : self.authorField;
         }
         return cell;
     }
-    if (indexPath.section == 0) {
-        cell.textLabel.text = indexPath.row == 0 ? @"Nombre" : @"Autor";
-        cell.accessoryView = indexPath.row == 0 ? self.nameField : self.authorField;
-    } else if (indexPath.section == 1) {
-        if (indexPath.row == 0) {
-            cell.textLabel.text = @"Bundle ID";
-            cell.accessoryView = self.bundleField;
-        } else if (indexPath.row == 1) {
+
+    // Una regla (formulario). Filas: 0 Ruta predefinida (solo 2 reglas), 1 Buscar ruta,
+    // 2 Bundle ID, 3 Ruta relativa, 4 Archivo. Con una regla no hay la fila 0.
+    NSUInteger ri = self.twoRules ? (NSUInteger)section - 1 : 0;
+    NSInteger row = self.twoRules ? indexPath.row : indexPath.row + 1;
+    UITextField *bundleTF = self.twoRules ? self.bundleFields[ri] : self.bundleField;
+    UITextField *pathTF = self.twoRules ? self.relPathFields[ri] : self.relPathField;
+    NSURL *file = self.twoRules ? ([self.fileURLs[ri] isKindOfClass:[NSURL class]] ? self.fileURLs[ri] : nil)
+                                : self.selectedFileURL;
+    switch (row) {
+        case 0:
+            cell.textLabel.text = @"Ruta predefinida";
+            cell.textLabel.textColor = self.view.tintColor;
+            cell.imageView.image = [UIImage systemImageNamed:@"list.bullet"];
+            cell.selectionStyle = UITableViewCellSelectionStyleDefault;
+            break;
+        case 1:
             cell.textLabel.text = @"Buscar ruta";
             cell.textLabel.textColor = self.view.tintColor;
             cell.imageView.image = [UIImage systemImageNamed:@"magnifyingglass"];
             cell.selectionStyle = UITableViewCellSelectionStyleDefault;
-        } else if (indexPath.row == 2) {
+            break;
+        case 2:
+            cell.textLabel.text = @"Bundle ID";
+            cell.accessoryView = bundleTF;
+            break;
+        case 3:
             cell.textLabel.text = @"Ruta relativa";
-            cell.accessoryView = self.relPathField;
-        } else {
-            cell.textLabel.text = @"Archivo nuevo";
-            cell.detailTextLabel.text = self.selectedFileURL ? self.selectedFileURL.lastPathComponent : @"Elegir...";
+            cell.accessoryView = pathTF;
+            break;
+        default: {
+            // Igual que la fila "Archivo" de Editar parche.
+            UIListContentConfiguration *c = [UIListContentConfiguration subtitleCellConfiguration];
+            c.text = @"Archivo";
+            c.secondaryText = file ? file.lastPathComponent : @"Elegir...";
+            c.image = [UIImage systemImageNamed:@"doc.fill"];
+            c.imageProperties.tintColor = UIColor.systemBlueColor;
+            cell.contentConfiguration = c;
             cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
             cell.selectionStyle = UITableViewCellSelectionStyleDefault;
-        }
-    } else {
-        if (indexPath.row == 0) {
-            cell.textLabel.text = @"Contraseña";
-            cell.accessoryView = self.passwordField;
-        } else {
-            cell.textLabel.text = @"Parche privado (oculta reglas)";
-            cell.accessoryView = self.privateSwitch;
+            break;
         }
     }
     return cell;
@@ -1816,23 +1835,49 @@ static NSString * _Nullable WQCanonicalRelativePath(NSString *raw) {
 
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
-    if (self.twoRules && (indexPath.section == 1 || indexPath.section == 2)) {
-        if (indexPath.row == 0) [self browseRouteForIndex:(NSUInteger)indexPath.section - 1];
-        else if (indexPath.row == 3) [self pickFileAtIndex:(NSUInteger)indexPath.section - 1];
+    NSInteger section = indexPath.section;
+    if (!self.twoRules && section == 0) {
+        [self applyPreset:WQPatchPresets()[(NSUInteger)indexPath.row]];
         return;
     }
-    if (indexPath.section == 1 && indexPath.row == 1) {
-        [self browseRouteForIndex:0];
-    } else if (indexPath.section == 1 && indexPath.row == 3) {
-        // UTTypeData + asCopy:YES (como el importador, que sí funciona):
-        // con UTTypeItem sin copia el selector no devolvía el archivo a la app.
-        [self.view endEditing:YES];
-        UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc]
-            initForOpeningContentTypes:@[UTTypeData]
-                                asCopy:YES];
-        picker.delegate = self;
-        [self presentViewController:picker animated:YES completion:nil];
+    if (![self isRuleSection:section]) return;
+    NSUInteger ri = self.twoRules ? (NSUInteger)section - 1 : 0;
+    NSInteger row = self.twoRules ? indexPath.row : indexPath.row + 1;
+    if (row == 0) [self choosePresetForIndex:ri fromIndexPath:indexPath];
+    else if (row == 1) [self browseRouteForIndex:ri];
+    else if (row == 4) [self pickFileAtIndex:ri];
+}
+
+// Rellena bundle ID y ruta de una ruta predefinida (y el nombre si está vacío).
+- (void)applyPreset:(NSDictionary *)preset {
+    self.bundleField.text = preset[@"bundleID"];
+    self.relPathField.text = preset[@"path"];
+    if (!self.nameField.text.length) self.nameField.text = preset[@"title"];
+    [self.view endEditing:YES];
+    [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:0] withRowAnimation:UITableViewRowAnimationNone];
+}
+
+// Dos reglas: las rutas predefinidas salen en una hoja y rellenan esa regla.
+- (void)choosePresetForIndex:(NSUInteger)index fromIndexPath:(NSIndexPath *)indexPath {
+    [self.view endEditing:YES];
+    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"Rutas predefinidas" message:nil
+                                                            preferredStyle:UIAlertControllerStyleActionSheet];
+    __weak typeof(self) weakSelf = self;
+    for (NSDictionary *preset in WQPatchPresets()) {
+        [sheet addAction:[UIAlertAction actionWithTitle:preset[@"title"] style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+            (void)a;
+            typeof(self) me = weakSelf;
+            if (!me) return;
+            me.bundleFields[index].text = preset[@"bundleID"];
+            me.relPathFields[index].text = preset[@"path"];
+            [me.tableView reloadData];
+        }]];
     }
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Cancelar" style:UIAlertActionStyleCancel handler:nil]];
+    UIView *anchor = [self.tableView cellForRowAtIndexPath:indexPath] ?: self.view;
+    sheet.popoverPresentationController.sourceView = anchor;
+    sheet.popoverPresentationController.sourceRect = anchor.bounds;
+    [self presentViewController:sheet animated:YES completion:nil];
 }
 
 // "Buscar ruta": abre la lista de apps (App Data); entras a la app, buscas el
@@ -1873,11 +1918,11 @@ static NSString * _Nullable WQCanonicalRelativePath(NSString *raw) {
     if (!urls.firstObject) return;
     if (self.twoRules) {
         self.fileURLs[self.pickingIndex] = urls.firstObject;
-        [self.tableView reloadRowsAtIndexPaths:@[[NSIndexPath indexPathForRow:3 inSection:(NSInteger)self.pickingIndex + 1]] withRowAnimation:UITableViewRowAnimationNone];
+        [self.tableView reloadRowsAtIndexPaths:@[[NSIndexPath indexPathForRow:4 inSection:(NSInteger)self.pickingIndex + 1]] withRowAnimation:UITableViewRowAnimationNone];
         return;
     }
     self.selectedFileURL = urls.firstObject;
-    [self.tableView reloadRowsAtIndexPaths:@[[NSIndexPath indexPathForRow:3 inSection:1]] withRowAnimation:UITableViewRowAnimationNone];
+    [self.tableView reloadRowsAtIndexPaths:@[[NSIndexPath indexPathForRow:3 inSection:2]] withRowAnimation:UITableViewRowAnimationNone];
 }
 
 @end
@@ -1946,13 +1991,13 @@ static NSArray<NSDictionary *> *WQPatchPresets(void)
     dispatch_once(&once, ^{
         presets = @[
             @{@"title": @"SHADER FF NORMAL", @"symbol": @"cpu", @"bundleID": @"com.dts.freefireth",
-              @"path": @"Documents/contentcache/Optional/ios/gameassetbundles/shaders.P0K3UG2TfecMBhWMMV~2Fu8ReudIk~3D"},
+              @"path": @"Documents/contentcache/Optional/ios/gameassetbundles/shaders.BMhRmCsrcU9ZiRDgeggTMr1deoc~3D"},
             @{@"title": @"AVATAR FF NORMAL", @"symbol": @"person.crop.square", @"bundleID": @"com.dts.freefireth",
-              @"path": @"Documents/contentcache/Compulsory/ios/gameassetbundles/avatar/assetindexer.U6Zffc4YIR3DslNj3cXvYGAqz58~3D"},
+              @"path": @"Documents/contentcache/Compulsory/ios/gameassetbundles/avatar/assetindexer.dPZCmLmuumo4oaLW5H6oNbHz1EI~3D"},
             @{@"title": @"SHADER FF MAX", @"symbol": @"cpu", @"bundleID": @"com.dts.freefiremax",
-              @"path": @"Documents/contentcache/Optional/ios/gameassetbundles/shaders.eDjuzR1ocvtcFd~2BTzimtXF99jqU~3D"},
+              @"path": @"Documents/contentcache/Optional/ios/gameassetbundles/shaders.LJHS8Eq~2BbINXb70pCKJXKATCqWI~3D"},
             @{@"title": @"AVATAR FF MAX", @"symbol": @"person.crop.square", @"bundleID": @"com.dts.freefiremax",
-              @"path": @"Documents/contentcache/Compulsory/ios/gameassetbundles/avatar/assetindexer.YJ~2FW7EkU5pRkVg51NrKyx4LXid8~3D"},
+              @"path": @"Documents/contentcache/Compulsory/ios/gameassetbundles/avatar/assetindexer.JV5ox4JAgWmTes~2BQunuAmJqR5S8~3D"},
         ];
     });
     return presets;
@@ -2227,32 +2272,18 @@ typedef NS_ENUM(NSInteger, WQPatchEditRow) {
     [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:0] withRowAnimation:UITableViewRowAnimationNone];
 }
 
-// ---- "Buscar ruta": elegir la app y luego el archivo destino en sus datos ----
+// ---- "Buscar ruta": abre la lista de apps y eliges el archivo destino ----
 
 - (void)browseRoute
 {
-    NSArray<NSString *> *bids = [[WQPatchManager sharedManager] installedAppBundleIdentifiers];
-    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"Apps instaladas" message:nil preferredStyle:UIAlertControllerStyleActionSheet];
-    __weak typeof(self) weakSelf = self;
-    for (NSString *bid in bids) {
-        [sheet addAction:[UIAlertAction actionWithTitle:bid style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
-            (void)a;
-            typeof(self) me = weakSelf;
-            if (!me) return;
-            NSString *container = [[WQPatchManager sharedManager] resolveContainerPathForBundleID:bid];
-            if (!container.length) {
-                [me alert:@"No encontrado" msg:@"No se pudo abrir la carpeta de datos de esa app."];
-                return;
-            }
-            WQDirViewController *dir = [[WQDirViewController alloc] initWithPath:container title:bid];
-            dir.patchRoutePickerDelegate = me;
-            dir.navigationItem.prompt = @"Selecciona el archivo destino del parche";
-            [me.navigationController pushViewController:dir animated:YES];
-        }]];
-    }
-    [sheet addAction:[UIAlertAction actionWithTitle:@"Cancelar" style:UIAlertActionStyleCancel handler:nil]];
-    sheet.popoverPresentationController.sourceView = self.view;
-    [self presentViewController:sheet animated:YES completion:nil];
+    // Va directo a la lista de apps (App Data): entras a la app y tocas el
+    // archivo destino; eso rellena Bundle ID y ruta.
+    [self.view endEditing:YES];
+    WQDirViewController *dir = [[WQDirViewController alloc]
+        initWithPath:@"/private/var/mobile/Containers/Data/Application" title:@"Apps"];
+    dir.patchRoutePickerDelegate = self;
+    dir.navigationItem.prompt = @"Busca la app y toca el archivo destino del parche";
+    [self.navigationController pushViewController:dir animated:YES];
 }
 
 - (void)patchRoutePickerDidSelectPath:(NSString *)relativePath bundleID:(NSString *)bundleID
