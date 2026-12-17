@@ -2458,6 +2458,11 @@ static void wq_dismiss_hud(UIAlertController *hud, void (^finish)(void))
 - (NSInteger)containerFilter
 {
     if (!_labels) return 0;
+    // Por defecto, App Data muestra solo apps de App Store ("Other" = no Apple)
+    // y oculta los servicios de Apple; otras listas siguen mostrando todo.
+    // Si el usuario elige un filtro en el menú "Show", se respeta su elección.
+    id stored = [NSUserDefaults.standardUserDefaults objectForKey:kWQContainerFilterPref];
+    if (!stored) return [_path.lastPathComponent isEqualToString:@"Application"] ? 2 : 0;
     NSInteger filter = [NSUserDefaults.standardUserDefaults integerForKey:kWQContainerFilterPref];
     if (filter < 0 || filter > 3 || (filter == 3 && !self.offersBackedUpFilter)) return 0;
     return filter;
