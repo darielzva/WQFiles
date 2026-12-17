@@ -6392,6 +6392,11 @@ static UIView *WQPrismSectionHeaderView(NSString *title, NSString *detail)
 // at once for one found earlier, and again when the request finds one.
 static void wq_check_for_update(void (^show)(NSString *version))
 {
+    // Aviso de actualización desactivado: nunca consulta GitHub ni muestra
+    // el banner "… está disponible". (void)show evita el -Wunused-parameter.
+    (void)show;
+    [NSUserDefaults.standardUserDefaults removeObjectForKey:@"WQUpdateAvailable"];
+    return;
     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
     if ([defaults boolForKey:kWQUpdateCheckOffPref]) return;
     NSDate *last = [defaults objectForKey:kWQUpdateCheckedPref];
