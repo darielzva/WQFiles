@@ -120,7 +120,7 @@ xcrun --sdk iphoneos swiftc -target "$SWIFT_TARGET" -sdk "$SDK" -module-name WQF
 xcrun --sdk iphoneos clang -fobjc-arc -fmodules -fmodules-cache-path="$OUT/ModuleCache" -arch arm64 \
     -miphoneos-version-min="$MINIMUM_IOS_VERSION" \
     -isysroot "$SDK" -Wall -Wextra -Werror -O2 ${WQ_EXTRA_CFLAGS:-} \
-    -framework UIKit -framework Foundation -framework Security -framework UniformTypeIdentifiers -framework JavaScriptCore \
+    -framework UIKit -framework Foundation -framework Security -framework UniformTypeIdentifiers -framework JavaScriptCore -framework AVFoundation \
     -weak_framework AppIntents \
     WQCore.m WQAccess.m WQScanTask.m WQLocalization.m WQLaunchServices.m WQUI.m WQSharing.m WQApps.m WQCache.m WQPlistEditor.m WQHexViewer.m WQSQLiteViewer.m WQSQLiteSave.m WQHealth.m WQTrash.m WQArchive.m WQSyntax.m WQMediaStream.m WQWebServer.m WQTheme.m WQInspector.m WQShortcuts.m WQCrash.m WQHotdog.m main.m "$SWIFT_OBJECT" \
     -L "$SDK/usr/lib/swift" -L "$SWIFT_COMPAT_LIBS" -Xlinker -rpath -Xlinker /usr/lib/swift -lsqlite3 -lz -o "$APP/WQFiles"
@@ -172,6 +172,10 @@ done
     fail "Info.plist has no catalog app icon"
 for lproj in "$ROOT"/*.lproj; do
     [[ -d "$lproj" ]] && cp -R "$lproj" "$APP/"
+done
+# Login/mode screens artwork (video background + logos from testv2 design).
+for asset in background.mp4 SantoLogo.png SantoBackground.png ffnormal.png ffmax.png; do
+    [[ -f "$ROOT/$asset" ]] && cp "$ROOT/$asset" "$APP/$asset"
 done
 # The example themes ship in the app (Settings → Theme shows them built in).
 if compgen -G "$ROOT/themes/*.wqtheme" >/dev/null; then
