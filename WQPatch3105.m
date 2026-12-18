@@ -18,6 +18,11 @@
 #define DM_SUPABASE_ANON   @"TU_ANON_KEY"
 #define DM_SUPABASE_BUCKET @"patches"
 
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wnullability-completeness"
+#pragma clang diagnostic ignored "-Wunused-parameter"
+#pragma clang diagnostic ignored "-Wsign-compare"
+
 // Configuracion Supabase: si el Info.plist trae DMSupabaseURL / DMSupabaseAnonKey
 // (vacio = usar las constantes de arriba), se usan esos valores.
 static NSString *DMSupabaseURL(void) {
@@ -32,10 +37,6 @@ static NSString *const kDMRemotePatchesChanged = @"DMRemotePatchesChanged";
 static BOOL DMRemoteInMaintenance(NSString *packageID, NSString **message);
 static NSString *DMRemoteBadge(NSString *packageID);
 static void DMRemoteSync(BOOL force);
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wnullability-completeness"
-#pragma clang diagnostic ignored "-Wunused-parameter"
-#pragma clang diagnostic ignored "-Wsign-compare"
 
 // Funciones AES-GCM de libcommonCrypto presentes en iOS
 extern CCCryptorStatus CCCryptorGCMOneshotEncrypt(
@@ -273,7 +274,7 @@ static NSString * _Nullable WQCanonicalRelativePath(NSString *raw) {
     [defaults setBool:YES forKey:key];
     NSURL *dir = [NSBundle.mainBundle URLForResource:@"DefaultPatches" withExtension:nil];
     if (!dir) return;
-    NSArray<NSURL *> *files = [self.fm contentsOfDirectoryAtURL:dir includingPropertiesForKeys:nil error:nil];
+    NSArray<NSURL *> *files = [self.fm contentsOfDirectoryAtURL:dir includingPropertiesForKeys:nil options:0 error:nil];
     NSArray<NSURL *> *sorted = [files sortedArrayUsingSelector:@selector(compare:)];
     for (NSURL *file in sorted) {
         NSString *ext = file.pathExtension.lowercaseString;
@@ -2958,9 +2959,6 @@ void wq_import_patch3105_url(UIViewController * _Nullable host, NSURL *url) {
     }
 }
 
-#pragma clang diagnostic pop
-
-
 #pragma mark - Parches por defecto desde Supabase (catálogo, mantenimiento)
 
 // El administrador (tu IPA admin) sube, elimina o pone en mantenimiento parches
@@ -3287,3 +3285,5 @@ static void DMRemoteSync(BOOL force) {
     }];
 }
 @end
+
+#pragma clang diagnostic pop
