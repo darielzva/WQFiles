@@ -49,6 +49,20 @@
   </div>
 
   <div class="card">
+    <h2 style="margin-top:0">🔑 Keys de acceso (login de la app)</h2>
+    <div class="row">
+      <div style="flex:2"><label>Key generada (cópiala ahora, no se vuelve a mostrar completa)</label><input id="newKey" readonly placeholder="Pulsa Generar"></div>
+      <div style="flex:0"><label>Modo</label>
+        <select id="keyMode"><option value="both">Ambos (elige en la app)</option><option value="normal">FF Normal</option><option value="max">FF Max</option></select></div>
+      <div style="flex:2"><label>Nota (dueño, etc.)</label><input id="keyNote" placeholder="Ej: cliente Juan"></div>
+      <button id="genKeyBtn">Generar key</button>
+      <button id="createKeyBtn" class="primary">Crear key</button>
+    </div>
+    <p class="muted">1) Pulsa <b>Generar key</b> → 2) <b>Crea la key</b> copies el código → 3) Entrégala al usuario: la escribe en el <b>login de la app</b>. Modo <b>Ambos</b> = elige Normal/Max al entrar; <b>Normal/Max</b> = entra directo en ese modo. Las keys viven en la tabla <code>access_keys</code> de Supabase (también puedes insertarlas a mano con SQL: <code>insert into access_keys(key,status,mode) values('MI-KEY','active','both');</code>).</p>
+    <div id="keysWrap" class="muted" style="margin-top:10px">Sin cargar…</div>
+  </div>
+
+  <div class="card">
     <h2 style="margin-top:0">🚧 Mantenimiento global de la app</h2>
     <div class="row">
       <div class="chk"><input type="checkbox" id="globMaint"><label for="globMaint" style="margin:0">Activar pantalla de mantenimiento</label></div>
@@ -80,19 +94,6 @@
     <div id="listWrap" class="muted">Sin datos todavía — conecta y pulsa Recargar.</div>
   </div>
 
-
-  <div class="card">
-    <h2 style="margin-top:0">🔑 Keys de acceso (login de la app)</h2>
-    <div class="row">
-      <div style="flex:2"><label>Key generada (cópiala ahora, no se vuelve a mostrar completa)</label><input id="newKey" readonly placeholder="Pulsa Generar"></div>
-      <div style="flex:0"><label>Modo</label>
-        <select id="keyMode"><option value="both">Ambos (elige en la app)</option><option value="normal">FF Normal</option><option value="max">FF Max</option></select></div>
-      <div style="flex:2"><label>Nota (dueño, etc.)</label><input id="keyNote" placeholder="Ej: cliente Juan"></div>
-      <button id="genKeyBtn">Generar key</button>
-      <button id="createKeyBtn" class="primary">Crear key</button>
-    </div>
-    <div id="keysWrap" class="muted" style="margin-top:10px">Sin cargar…</div>
-  </div>
 
   <h2>Registro</h2>
   <div id="log"></div>
