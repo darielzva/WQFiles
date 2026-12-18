@@ -1,6 +1,11 @@
 #import <UIKit/UIKit.h>
 #import "WQPatch3105.h"
 
+// Valores por defecto si el Info.plist no trae DMSupabaseURL/DMSupabaseAnonKey.
+#define DM_SUPABASE_URL    @"https://TU-PROYECTO.supabase.co"
+#define DM_SUPABASE_ANON   @"TU_ANON_KEY"
+#define DM_SUPABASE_BUCKET @"patches"
+
 NS_ASSUME_NONNULL_BEGIN
 
 // Pantalla de acceso (login/modo/bloqueos) + mantenimiento: ver DMGate.m.
@@ -17,7 +22,7 @@ void DMRemoteSaveState(NSDictionary *state);
 void DMCacheMaintenance(BOOL on, NSString * _Nullable message);
 void DMApplyCachedMaintenance(void);
 void DMSetMaintenance(BOOL on, NSString * _Nullable message);
-BOOL DMRemoteInMaintenance(NSString *packageID, NSString ** _Nullable message);
+BOOL DMRemoteInMaintenance(NSString * _Nonnull packageID, NSString * _Nullable * _Nullable message);
 NSString * _Nullable DMRemoteBadge(NSString *packageID);
 void DMRemoteSync(BOOL force);
 void DMGateBootstrap(void);

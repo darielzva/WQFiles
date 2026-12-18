@@ -59,7 +59,7 @@ static const uint8_t kWQDMVersion = 1;
 
 // Nombre seguro para archivos/carpetas exportados: el nombre del parche
 // sin caracteres de ruta, para que el archivo compartido no salga con un UUID.
-static NSString *WQPatchExportBaseName(NSString * _Nullable name, NSString *fallback)
+NSString *WQPatchExportBaseName(NSString * _Nullable name, NSString *fallback)
 {
     NSString *trimmed = [name stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
     NSMutableString *out = [NSMutableString new];

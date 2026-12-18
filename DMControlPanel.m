@@ -2,6 +2,54 @@
 #import "WQPatch3105.h"
 #import "DMGate.h"
 #import "DMStyle.h"
+#import "WQUI.h"
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+
+// Prototipo (definido en WQPatch3105.m)
+NSString *WQPatchExportBaseName(NSString * _Nullable name, NSString *fallback);
+
+// Interfaz minima del editor de parches (definido en WQPatch3105.m)
+@interface WQPatchEditViewController : UITableViewController
+@property (nonatomic, copy, nullable) void (^onSaved)(void);
+- (instancetype)initWithPatch:(WQPatchItem *)patch rules:(NSArray<WQPatchRuleItem *> *)rules;
+@end
+
+// Copias locales de los helpers de estilo (tambien existen en WQPatch3105.m para sus pantallas)
+static void WQApplyScreenBackground(UITableViewController *vc) {
+    if (WQUseGlassStyle()) {
+        wq_prism_install_background(vc);
+        vc.tableView.backgroundColor = [UIColor clearColor];
+    } else {
+        vc.tableView.backgroundColor = [UIColor systemGroupedBackgroundColor];
+    }
+}
+
+static void WQStyleCardContainer(UIView *card, CGFloat radius) {
+    card.layer.cornerRadius = radius;
+    card.clipsToBounds = YES;
+    if (WQUseGlassStyle()) {
+        card.backgroundColor = [[UIColor whiteColor] colorWithAlphaComponent:0.55];
+        card.layer.borderWidth = 0.8;
+        card.layer.borderColor = [[UIColor whiteColor] colorWithAlphaComponent:0.75].CGColor;
+        UIVisualEffectView *blur = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterial]];
+        blur.frame = card.bounds;
+        blur.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        blur.userInteractionEnabled = NO;
+        [card insertSubview:blur atIndex:0];
+    } else if (dm_glass_enabled()) {
+        card.backgroundColor = [UIColor clearColor];
+        card.layer.borderWidth = 0.5;
+        card.layer.borderColor = [[UIColor whiteColor] colorWithAlphaComponent:0.28].CGColor;
+        UIVisualEffectView *blur = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThinMaterial]];
+        blur.frame = card.bounds;
+        blur.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        blur.userInteractionEnabled = NO;
+        [card insertSubview:blur atIndex:0];
+    } else {
+        card.backgroundColor = [UIColor secondarySystemGroupedBackgroundColor];
+        card.layer.borderWidth = 0.0;
+    }
+}
 
 // Interfaz minima del creador de parches (definido en WQPatch3105.m):
 // el panel solo lo construye y le asigna onCreated/createAsDM/twoRules.
