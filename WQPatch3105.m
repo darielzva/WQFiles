@@ -3427,7 +3427,7 @@ static UIImage *DMGradientImage(NSArray<UIColor *> *colors) {
         _bgLayer = layer;
         [[NSNotificationCenter defaultCenter] addObserverForName:AVPlayerItemDidPlayToEndTimeNotification object:player.currentItem queue:nil usingBlock:^(NSNotification *note) {
             (void)note;
-            [player seekToZero];
+            [player seekToTime:kCMTimeZero];
             [player play];
         }];
         [player play];
