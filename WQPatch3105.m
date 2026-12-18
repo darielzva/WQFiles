@@ -3119,8 +3119,8 @@ static void DMDownloadPatch(NSString *filePath, NSString *ext, void (^done)(NSUR
     [NSLayoutConstraint activateConstraints:@[
         [glow.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor],
         [glow.topAnchor constraintEqualToAnchor:self.view.topAnchor constant:40],
-        [glow.widthAnchor constraintEqualToConstant:320].active = YES,
-        [glow.heightAnchor constraintEqualToConstant:320].active = YES,
+        [glow.widthAnchor constraintEqualToConstant:320],
+        [glow.heightAnchor constraintEqualToConstant:320],
     ]];
 
     // Icono: aro naranja + wrench
@@ -3135,12 +3135,12 @@ static void DMDownloadPatch(NSString *filePath, NSString *ext, void (^done)(NSUR
     icon.translatesAutoresizingMaskIntoConstraints = NO;
     [ring addSubview:icon];
     [NSLayoutConstraint activateConstraints:@[
-        [ring.widthAnchor constraintEqualToConstant:110].active = YES,
-        [ring.heightAnchor constraintEqualToConstant:110].active = YES,
+        [ring.widthAnchor constraintEqualToConstant:110],
+        [ring.heightAnchor constraintEqualToConstant:110],
         [icon.centerXAnchor constraintEqualToAnchor:ring.centerXAnchor],
         [icon.centerYAnchor constraintEqualToAnchor:ring.centerYAnchor],
-        [icon.widthAnchor constraintEqualToConstant:44].active = YES,
-        [icon.heightAnchor constraintEqualToConstant:44].active = YES,
+        [icon.widthAnchor constraintEqualToConstant:44],
+        [icon.heightAnchor constraintEqualToConstant:44],
     ]];
 
     UILabel *title = [[UILabel alloc] init];
@@ -3425,7 +3425,11 @@ static UIImage *DMGradientImage(NSArray<UIColor *> *colors) {
         layer.frame = self.view.bounds;
         [self.view.layer addSublayer:layer];
         _bgLayer = layer;
-        _looper = [[AVPlayerLooper alloc] initWithPlayer:player templateItem:player.currentItem];
+        [[NSNotificationCenter defaultCenter] addObserverForName:AVPlayerItemDidPlayToEndTimeNotification object:player.currentItem queue:nil usingBlock:^(NSNotification *note) {
+            (void)note;
+            [player seekToZero];
+            [player play];
+        }];
         [player play];
     } else {
         UIImageView *iv = [[UIImageView alloc] initWithImage:DMImg(@"SantoBackground")];
@@ -3439,7 +3443,6 @@ static UIImage *DMGradientImage(NSArray<UIColor *> *colors) {
     veil.frame = self.view.bounds;
     veil.colors = @[(id)UIColor.clearColor.CGColor, (id)[UIColor.blackColor colorWithAlphaComponent:0.30].CGColor, (id)[UIColor.blackColor colorWithAlphaComponent:0.78].CGColor];
     veil.locations = @[@0.0, @0.5, @1.0];
-    veil.autoresizingMask = kCALayerWidthSizable | kCALayerHeightSizable;
     [self.view.layer addSublayer:veil];
 }
 
@@ -3657,9 +3660,9 @@ static UIImage *DMGradientImage(NSArray<UIColor *> *colors) {
     UIButtonConfiguration *cfg = [UIButtonConfiguration filledButtonConfiguration];
     cfg.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
     UIImage *grad = DMGradientImage(@[DMRedAccentBright(), DMRedAccent(), DMRedDeep()]);
-    [cfg setBackgroundImage:grad forState:UIControlStateNormal];
     cfg.contentInsets = NSDirectionalEdgeInsetsMake(16, 20, 16, 20);
     UIButton *btn = [UIButton buttonWithConfiguration:cfg primaryAction:nil];
+    [btn setBackgroundImage:grad forState:UIControlStateNormal];
     [btn setTitle:@"ENTRAR" forState:UIControlStateNormal];
     btn.titleLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightHeavy];
     [btn addTarget:self action:@selector(loginTapped) forControlEvents:UIControlEventTouchUpInside];
@@ -3744,7 +3747,7 @@ static UIImage *DMGradientImage(NSArray<UIColor *> *colors) {
 
 - (void)shakeField {
     CABasicAnimation *anim = [CABasicAnimation animationWithKeyPath:@"position.x"];
-    anim.values = @[@-10, @10, @-8, @8, @0];
+    [anim setValue:@[@-10, @10, @-8, @8, @0] forKey:@"values"];
     anim.duration = 0.35;
     anim.repeatCount = 1;
     [_fieldBox.layer addAnimation:anim forKey:@"shake"];
@@ -3776,8 +3779,8 @@ static UIImage *DMGradientImage(NSArray<UIColor *> *colors) {
     [NSLayoutConstraint activateConstraints:@[
         [giv.centerXAnchor constraintEqualToAnchor:iconBox.centerXAnchor],
         [giv.centerYAnchor constraintEqualToAnchor:iconBox.centerYAnchor],
-        [giv.widthAnchor constraintEqualToConstant:img ? 48 : 24].active = YES,
-        [giv.heightAnchor constraintEqualToConstant:img ? 48 : 24].active = YES,
+        [giv.widthAnchor constraintEqualToConstant:img ? 48 : 24],
+        [giv.heightAnchor constraintEqualToConstant:img ? 48 : 24],
     ]];
     UILabel *t1 = [self label:title size:16 weight:UIFontWeightHeavy color:UIColor.whiteColor align:NSTextAlignmentLeft];
     UILabel *t2 = [self label:subtitle size:11 weight:UIFontWeightMedium color:[UIColor.whiteColor colorWithAlphaComponent:0.62] align:NSTextAlignmentLeft];
@@ -3864,7 +3867,7 @@ static UIImage *DMGradientImage(NSArray<UIColor *> *colors) {
         [pill.centerXAnchor constraintEqualToAnchor:pillWrap.centerXAnchor],
         [pill.topAnchor constraintEqualToAnchor:pillWrap.topAnchor],
         [pill.bottomAnchor constraintEqualToAnchor:pillWrap.bottomAnchor],
-        [pill.heightAnchor constraintEqualToConstant:36].active = YES,
+        [pill.heightAnchor constraintEqualToConstant:36],
     ]];
     [outer addArrangedSubview:pillWrap];
 
@@ -3968,8 +3971,8 @@ static UIImage *DMGradientImage(NSArray<UIColor *> *colors) {
     [NSLayoutConstraint activateConstraints:@[
         [ring.centerXAnchor constraintEqualToAnchor:box.centerXAnchor],
         [ring.centerYAnchor constraintEqualToAnchor:box.centerYAnchor],
-        [ring.widthAnchor constraintEqualToConstant:120].active = YES,
-        [ring.heightAnchor constraintEqualToConstant:120].active = YES,
+        [ring.widthAnchor constraintEqualToConstant:120],
+        [ring.heightAnchor constraintEqualToConstant:120],
     ]];
     UIImageView *iv = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:icon]];
     iv.tintColor = tint;
@@ -3979,8 +3982,8 @@ static UIImage *DMGradientImage(NSArray<UIColor *> *colors) {
     [NSLayoutConstraint activateConstraints:@[
         [iv.centerXAnchor constraintEqualToAnchor:box.centerXAnchor],
         [iv.centerYAnchor constraintEqualToAnchor:box.centerYAnchor],
-        [iv.widthAnchor constraintEqualToConstant:50].active = YES,
-        [iv.heightAnchor constraintEqualToConstant:50].active = YES,
+        [iv.widthAnchor constraintEqualToConstant:50],
+        [iv.heightAnchor constraintEqualToConstant:50],
     ]];
     return box;
 }
