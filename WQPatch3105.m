@@ -3277,7 +3277,7 @@ static void DMRemoteSync(BOOL force) {
     //    aparece en cuanto llega, sin esperar el catalogo.
     DMFetchJSON(@"/rest/v1/app_config?id=eq.1&select=maintenance,maintenance_message", ^(id json) {
         if ([json isKindOfClass:[NSArray class]]) {
-            NSDictionary *row = [json.firstObject isKindOfClass:[NSDictionary class]] ? json.firstObject : nil;
+            NSDictionary *row = [json isKindOfClass:[NSArray class]] ? ((NSArray *)json).firstObject : nil;
             BOOL on = [row[@"maintenance"] boolValue];
             NSString *msg = DMStr(row[@"maintenance_message"]);
             DMCacheMaintenance(on, msg);
@@ -3338,10 +3338,8 @@ static void DMGateValidateKey(NSString *key, void (^done)(NSString * _Nullable s
     UIButtonConfiguration *config = [UIButtonConfiguration filledButtonConfiguration];
     config.title = title;
     config.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
-    UIButton *b = [UIButton buttonWithConfiguration:config primaryAction:[UIAction actionWithHandler:^(__kindof UIAction *a) {
-        (void)a;
-        [self performSelector:action];
-    }]];
+    UIButton *b = [UIButton buttonWithConfiguration:config primaryAction:nil];
+    [b addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
     b.tag = tag;
     [b.widthAnchor constraintEqualToConstant:260].active = YES;
     return b;
@@ -3533,7 +3531,7 @@ static void DMGateShow(DMGateState state, NSString *message) {
 
 static void DMGateValidateKey(NSString *key, void (^done)(NSString * _Nullable status, NSString * _Nullable mode, NSString * _Nullable expires)) {
     DMPostJSON(@"/rest/v1/rpc/validate_access_key", @{ @"k": key }, ^(id json) {
-        NSDictionary *row = [json isKindOfClass:[NSArray class]] ? json.firstObject : ([json isKindOfClass:[NSDictionary class]] ? json : nil);
+        NSDictionary *row = [json isKindOfClass:[NSArray class]] ? ((NSArray *)json).firstObject : ([json isKindOfClass:[NSDictionary class]] ? (NSDictionary *)json : nil);
         done(DMStr(row[@"status"]), DMStr(row[@"mode"]), DMStr(row[@"expires_at"]));
     });
 }
