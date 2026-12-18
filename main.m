@@ -24,6 +24,7 @@
 #import "WQDir.h"
 #import "WQApps.h"
 #import "WQPatch3105.h"
+#import "DMControlPanel.h"
 #import "WQPatch3105.m"
 #import "DMStyle.m"
 #import "WQCache.h"
