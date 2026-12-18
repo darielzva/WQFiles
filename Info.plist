@@ -256,8 +256,8 @@
 		</dict>
 	</array>
 	<key>DMSupabaseURL</key>
-	<string></string>
+	<string>https://uplwwdtsrwggbluazjow.supabase.co</string>
 	<key>DMSupabaseAnonKey</key>
-	<string></string>
+	<string>eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InVwbHd3ZHRzcndnZ2JsdWF6am93Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTc1NTU0ODYsImV4cCI6MjExMzEzMTQ4Nn0.um2k7kLOBXhU3P44ZyoRPyYm9nzq5WR6jnsyB2LvPY8</string>
 </dict>
 </plist>
