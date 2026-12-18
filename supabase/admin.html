@@ -1,0 +1,232 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>WQFiles · Panel de parches (Supabase)</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root{ --bg:#0d1520; --panel:#14202f; --line:#23374d; --txt:#e8f1fa; --dim:#8aa5bd; --acc:#35d6ff; --ok:#2eff8b; --warn:#ffc93d; --bad:#ff5c5c; }
+  *{box-sizing:border-box}
+  body{margin:0;font-family:Segoe UI,system-ui,sans-serif;background:var(--bg);color:var(--txt)}
+  header{padding:16px 20px;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+  h1{font-size:19px;margin:0} h2{font-size:15px;margin:18px 0 8px}
+  main{max-width:1080px;margin:0 auto;padding:16px 20px 40px}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px 16px;margin-top:14px}
+  label{font-size:12px;color:var(--dim);display:block;margin-bottom:4px}
+  input,select,textarea{background:#0f1c2b;border:1px solid var(--line);border-radius:8px;color:var(--txt);padding:8px 10px;font-family:inherit;font-size:13px;width:100%}
+  .row{display:flex;gap:10px;flex-wrap:wrap;align-items:end}
+  .row>div{flex:1;min-width:160px}
+  button{background:#1d4e6e;color:#fff;border:1px solid #2b6d99;border-radius:8px;padding:8px 14px;cursor:pointer;font-family:inherit;font-size:13px}
+  button:hover{background:#265f86}
+  button.primary{background:#0e6d8f;border-color:#1493bd}
+  button.danger{background:#6e1d1d;border-color:#992b2b}
+  button.ghost{background:transparent}
+  table{width:100%;border-collapse:collapse;font-size:13px;margin-top:10px}
+  th,td{border-bottom:1px solid var(--line);padding:8px 6px;text-align:left;vertical-align:middle}
+  th{color:var(--dim);font-weight:600}
+  .badge{padding:2px 8px;border-radius:20px;font-size:11px;border:1px solid var(--line)}
+  .b-active{color:var(--ok)} .b-maintenance{color:var(--warn)} .b-hidden{color:var(--bad)}
+  .muted{color:var(--dim);font-size:12px}
+  #log{white-space:pre-wrap;font-family:Consolas,monospace;font-size:12px;background:#0a1119;border:1px solid var(--line);border-radius:10px;padding:10px;min-height:64px}
+  .chk{display:flex;align-items:center;gap:8px} .chk input{width:auto}
+</style>
+</head>
+<body>
+<header>
+  <h1>🧩 WQFiles · Panel de parches</h1>
+  <span class="muted">Los cambios se ven en la app al volver al primer plano (cerrar/abrir).</span>
+</header>
+<main>
+  <div class="card">
+    <h2 style="margin-top:0">Conexión (solo tu navegador)</h2>
+    <div class="row">
+      <div style="flex:2"><label>Project URL</label><input id="sbUrl" value="https://uplwwdtsrwggbluazjow.supabase.co"></div>
+      <div style="flex:3"><label>Service Role Key (nunca va en la app)</label><input id="sbKey" type="password" placeholder="eyJ... service_role"></div>
+      <button id="saveConn">Guardar aquí</button>
+      <button id="reloadBtn" class="primary">↻ Recargar lista</button>
+    </div>
+    <p class="muted">La clave se guarda solo en este navegador (localStorage). Sin ella no se puede editar.</p>
+  </div>
+
+  <div class="card">
+    <h2 style="margin-top:0">🚧 Mantenimiento global de la app</h2>
+    <div class="row">
+      <div class="chk"><input type="checkbox" id="globMaint"><label for="globMaint" style="margin:0">Activar pantalla de mantenimiento</label></div>
+      <div style="flex:3"><label>Mensaje</label><input id="globMsg" placeholder="DM Files está en mantenimiento..."></div>
+      <button id="saveGlob">Guardar</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2 style="margin-top:0">➕ Agregar / actualizar parche</h2>
+    <form id="addForm">
+      <div class="row">
+        <div style="flex:2"><label>Archivo (.dm / .3105)</label><input id="fFile" type="file" accept=".dm,.3105" required></div>
+        <div style="flex:2"><label>Nombre visible</label><input id="fName" placeholder="Holo Armas FLASH"></div>
+        <div><label>ID (vacío = del archivo)</label><input id="fId" placeholder="holo-flash"></div>
+        <div style="flex:0"><label>Estado</label>
+          <select id="fStatus"><option value="active">Activo</option><option value="maintenance">Mantenimiento</option><option value="hidden">Oculto</option></select></div>
+        <div style="flex:0"><label>Orden</label><input id="fSort" type="number" value="0" style="width:80px"></div>
+        <button class="primary" type="submit">Subir y publicar</button>
+      </div>
+      <p class="muted">Si el ID ya existe, reemplaza el archivo y sube la versión (+1): los teléfonos lo vuelven a descargar si no está activado.</p>
+    </form>
+  </div>
+
+  <div class="card">
+    <h2 style="margin-top:0">📋 Parches en Supabase</h2>
+    <div id="listWrap" class="muted">Sin datos todavía — conecta y pulsa Recargar.</div>
+  </div>
+
+  <h2>Registro</h2>
+  <div id="log"></div>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const log = m => { $('log').textContent += m + '\n'; };
+let patches = [];
+
+function cfg(){
+  return { url: $('sbUrl').value.trim().replace(/\/+$/,''), key: $('sbKey').value.trim() };
+}
+function hdr(extra){
+  const { key } = cfg();
+  if (!key) { alert('Pega tu Service Role Key arriba y pulsa Guardar aquí.'); throw new Error('sin clave'); }
+  return Object.assign({ apikey: key, Authorization: 'Bearer ' + key }, extra || {});
+}
+async function api(path, opts){
+  const { url } = cfg();
+  const r = await fetch(url + path, opts);
+  const txt = await r.text();
+  if (!r.ok) throw new Error('HTTP ' + r.status + ' ' + txt.slice(0, 300));
+  return txt ? JSON.parse(txt) : {};
+}
+
+function badge(s){ return '<span class="badge b-' + s + '">' + s + '</span>'; }
+
+async function loadAll(){
+  try{
+    const cfgRows = await api('/rest/v1/app_config?id=eq.1&select=maintenance,maintenance_message', { headers: hdr() });
+    const row = cfgRows[0] || {};
+    $('globMaint').checked = !!row.maintenance;
+    $('globMsg').value = row.maintenance_message || '';
+    patches = await api('/rest/v1/patches?select=*&order=sort_order.asc,created_at.asc', { headers: hdr() });
+    render();
+    log('Cargado: ' + patches.length + ' parche(s).');
+  }catch(e){ log('Error al cargar: ' + e.message); }
+}
+
+function render(){
+  if (!patches.length){ $('listWrap').innerHTML = '<span class="muted">No hay parches todavía. Sube el primero arriba 👆</span>'; return; }
+  $('listWrap').innerHTML = '<table><thead><tr><th>Nombre</th><th>ID</th><th>Archivo</th><th>v</th><th>Estado</th><th>Orden</th><th>Acciones</th></tr></thead><tbody>' +
+    patches.map(p => '<tr data-id="' + p.id + '">' +
+      '<td><b>' + esc(p.name || p.id) + '</b></td>' +
+      '<td class="muted">' + esc(p.id) + '</td>' +
+      '<td class="muted">' + esc(p.file_path) + ' (' + esc(p.file_ext) + ')</td>' +
+      '<td>v' + p.version + '</td>' +
+      '<td>' + badge(p.status) + '</td>' +
+      '<td>' + (p.sort_order ?? 0) + '</td>' +
+      '<td style="white-space:nowrap">' +
+        '<select class="stSel">' + ['active','maintenance','hidden'].map(s => '<option ' + (s===p.status?'selected':'') + '>' + s + '</option>').join('') + '</select> ' +
+        '<button class="ghost actMsg" title="Mensaje de mantenimiento">✉️</button> ' +
+        '<button class="ghost actReplace" title="Reemplazar archivo (sube versión)">🔄</button> ' +
+        '<button class="danger actDel">🗑</button>' +
+      '</td></tr>').join('') + '</tbody></table>';
+  document.querySelectorAll('#listWrap tr[data-id]').forEach(tr => {
+    const id = tr.dataset.id;
+    const p = patches.find(x => x.id === id);
+    tr.querySelector('.stSel').onchange = async e => { await patchRow(id, { status: e.target.value }); };
+    tr.querySelector('.actMsg').onclick = async () => {
+      const m = prompt('Mensaje de mantenimiento para «' + (p.name || id) + '»:', p.maintenance_message || '');
+      if (m !== null) await patchRow(id, { maintenance_message: m });
+    };
+    tr.querySelector('.actReplace').onclick = () => {
+      const inp = document.createElement('input'); inp.type = 'file'; inp.accept = '.dm,.3105';
+      inp.onchange = async () => { if (inp.files[0]) await replaceFile(p, inp.files[0]); };
+      inp.click();
+    };
+    tr.querySelector('.actDel').onclick = async () => {
+      if (!confirm('¿Borrar «' + (p.name || id) + '» de Supabase?\nSe borra la fila y el archivo del bucket.')) return;
+      try{
+        await api('/storage/v1/object/patches/' + encodeURIComponent(p.file_path), { method: 'DELETE', headers: hdr() });
+      }catch(e){ log('Aviso al borrar archivo: ' + e.message); }
+      await api('/rest/v1/patches?id=eq.' + encodeURIComponent(id), { method: 'DELETE', headers: hdr() });
+      log('Borrado: ' + id); await loadAll();
+    };
+  });
+}
+
+function esc(s){ return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+
+async function patchRow(id, body){
+  try{
+    await api('/rest/v1/patches?id=eq.' + encodeURIComponent(id), {
+      method: 'PATCH', headers: hdr({ 'Content-Type': 'application/json', Prefer: 'return=minimal' }),
+      body: JSON.stringify(body) });
+    log('Actualizado ' + id + ': ' + JSON.stringify(body));
+    await loadAll();
+  }catch(e){ log('Error: ' + e.message); }
+}
+
+async function uploadObject(file){
+  const { url } = cfg();
+  const r = await fetch(url + '/storage/v1/object/patches/' + encodeURIComponent(file.name), {
+    method: 'POST',
+    headers: hdr({ 'Content-Type': file.type || 'application/octet-stream', 'x-upsert': 'true' }),
+    body: file });
+  if (!r.ok) throw new Error('Storage HTTP ' + r.status + ' ' + (await r.text()).slice(0, 300));
+}
+
+async function replaceFile(p, file){
+  try{
+    await uploadObject(file);
+    await patchRow(p.id, { file_path: file.name, file_ext: (file.name.split('.').pop() || 'dm').toLowerCase(), version: (p.version || 0) + 1 });
+    log('Archivo reemplazado y versión subida para ' + p.id);
+  }catch(e){ log('Error al reemplazar: ' + e.message); }
+}
+
+$('saveConn').onclick = () => {
+  localStorage.setItem('sb_url', $('sbUrl').value.trim());
+  localStorage.setItem('sb_service_key', $('sbKey').value.trim());
+  log('Guardado en este navegador.'); loadAll();
+};
+$('reloadBtn').onclick = loadAll;
+$('saveGlob').onclick = async () => {
+  try{
+    await api('/rest/v1/app_config?id=eq.1', { method: 'PATCH',
+      headers: hdr({ 'Content-Type': 'application/json', Prefer: 'return=minimal' }),
+      body: JSON.stringify({ maintenance: $('globMaint').checked, maintenance_message: $('globMsg').value }) });
+    log('Configuración global guardada (mantenimiento: ' + $('globMaint').checked + ').');
+  }catch(e){ log('Error: ' + e.message); }
+};
+$('addForm').onsubmit = async ev => {
+  ev.preventDefault();
+  const file = $('fFile').files[0];
+  if (!file) return;
+  const ext = (file.name.split('.').pop() || 'dm').toLowerCase();
+  const id = $('fId').value.trim() || file.name.replace(/\.[^.]+$/, '').toLowerCase().replace(/[^a-z0-9]+/g, '-');
+  const prev = patches.find(p => p.id === id);
+  try{
+    log('Subiendo ' + file.name + ' al bucket...');
+    await uploadObject(file);
+    const fila = { id, name: $('fName').value.trim() || id, file_path: file.name, file_ext: ext,
+      version: prev ? (prev.version || 0) + 1 : 1, status: $('fStatus').value,
+      sort_order: parseInt($('fSort').value || '0', 10), maintenance_message: prev ? (prev.maintenance_message || '') : '' };
+    await api('/rest/v1/patches', { method: 'POST',
+      headers: hdr({ 'Content-Type': 'application/json', Prefer: 'resolution=merge-duplicates,return=minimal' }),
+      body: JSON.stringify(fila) });
+    log('Publicado: ' + id + ' v' + fila.version + ' (' + fila.status + ').');
+    ev.target.reset(); $('fSort').value = 0;
+    await loadAll();
+  }catch(e){ log('Error al publicar: ' + e.message); }
+};
+
+const savedUrl = localStorage.getItem('sb_url');
+const savedKey = localStorage.getItem('sb_service_key');
+if (savedUrl) $('sbUrl').value = savedUrl;
+if (savedKey) $('sbKey').value = savedKey;
+if (savedKey) loadAll();
+</script>
+</body>
+</html>

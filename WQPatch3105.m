@@ -260,27 +260,8 @@ static NSString * _Nullable WQCanonicalRelativePath(NSString *raw) {
         _backupsDir = [_rootDir URLByAppendingPathComponent:@"Backups" isDirectory:YES];
         _indexURL = [_rootDir URLByAppendingPathComponent:@"index.json"];
         [self ensureDirectories];
-        [self seedDefaultPatches];
     }
     return self;
-}
-
-// Parches que vienen DENTRO de la app (carpeta DefaultPatches del bundle):
-// se importan una sola vez al primer arranque, sin red. Despues manda Supabase.
-- (void)seedDefaultPatches {
-    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
-    NSString *key = @"DMDefaultPatchesSeededV1";
-    if ([defaults boolForKey:key]) return;
-    [defaults setBool:YES forKey:key];
-    NSURL *dir = [NSBundle.mainBundle URLForResource:@"DefaultPatches" withExtension:nil];
-    if (!dir) return;
-    NSArray<NSURL *> *files = [self.fm contentsOfDirectoryAtURL:dir includingPropertiesForKeys:nil options:0 error:nil];
-    NSArray<NSURL *> *sorted = [files sortedArrayUsingSelector:@selector(compare:)];
-    for (NSURL *file in sorted) {
-        NSString *ext = file.pathExtension.lowercaseString;
-        if ([ext isEqualToString:@"dm"]) [self importDMFromURL:file error:nil];
-        else if ([ext isEqualToString:@"3105"]) [self importPatchFromURL:file password:nil error:nil];
-    }
 }
 
 - (void)ensureDirectories {
