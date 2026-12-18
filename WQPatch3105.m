@@ -2556,7 +2556,7 @@ static void DMRemoteApplyCatalog(NSArray *catalog, void (^done)(void)) {
 
 static BOOL gDMRemoteSyncing;
 
-static void DMRemoteSync(BOOL force) {
+void DMRemoteSync(BOOL force) {
     if (!DMRemoteConfigured() || gDMRemoteSyncing) return;
     static CFAbsoluteTime last;
     CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
@@ -2595,7 +2595,7 @@ static void DMRemoteSync(BOOL force) {
 }
 
 
-static BOOL DMPatchMatchesSelectedMode(WQPatchItem *item) {
+BOOL DMPatchMatchesSelectedMode(WQPatchItem *item) {
     NSString *sel = [NSUserDefaults.standardUserDefaults stringForKey:@"DMSelectedMode"];
     if (!sel.length) return YES;
     for (NSDictionary *st in DMRemoteLoadState().allValues) {
