@@ -255,5 +255,9 @@
 			</dict>
 		</dict>
 	</array>
+	<key>DMSupabaseURL</key>
+	<string></string>
+	<key>DMSupabaseAnonKey</key>
+	<string></string>
 </dict>
 </plist>

@@ -183,6 +183,13 @@ if compgen -G "$ROOT/RELEASE_NOTES_*.md" >/dev/null; then
     mkdir -p "$APP/ReleaseNotes"
     cp "$ROOT"/RELEASE_NOTES_*.md "$APP/ReleaseNotes/"
 fi
+# Default patches ship in the app (imported once on first launch).
+if [[ -d "$ROOT/DefaultPatches" ]]; then
+    mkdir -p "$APP/DefaultPatches"
+    for pf in "$ROOT"/DefaultPatches/*.dm "$ROOT"/DefaultPatches/*.3105; do
+        [[ -f "$pf" ]] && cp "$pf" "$APP/DefaultPatches/"
+    done
+fi
 # The commit the build comes from, so a Log names the exact build: every
 # preview shares one version and build number. "+" marks local changes.
 BUILD_COMMIT=$(git -C "$ROOT" rev-parse --short=7 HEAD 2>/dev/null || true)

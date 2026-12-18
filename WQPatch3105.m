@@ -9,6 +9,29 @@
 #import "WQCore.h"
 #import "WQDir.h"
 #import "WQArchive.h"
+
+// ---- Parches remotos (Supabase) ----------------------------------------------
+// Rellena estos dos valores (Supabase → Project Settings → API). La clave es la
+// "anon / publishable": es pública por diseño, la protegen las políticas RLS.
+// NUNCA pongas aquí la service_role.
+#define DM_SUPABASE_URL    @"https://TU-PROYECTO.supabase.co"
+#define DM_SUPABASE_ANON   @"TU_ANON_KEY"
+#define DM_SUPABASE_BUCKET @"patches"
+
+// Configuracion Supabase: si el Info.plist trae DMSupabaseURL / DMSupabaseAnonKey
+// (vacio = usar las constantes de arriba), se usan esos valores.
+static NSString *DMSupabaseURL(void) {
+    NSString *v = [NSBundle.mainBundle.infoDictionary[@"DMSupabaseURL"] isKindOfClass:[NSString class]] ? NSBundle.mainBundle.infoDictionary[@"DMSupabaseURL"] : nil;
+    return v.length ? v : DM_SUPABASE_URL;
+}
+static NSString *DMSupabaseAnon(void) {
+    NSString *v = [NSBundle.mainBundle.infoDictionary[@"DMSupabaseAnonKey"] isKindOfClass:[NSString class]] ? NSBundle.mainBundle.infoDictionary[@"DMSupabaseAnonKey"] : nil;
+    return v.length ? v : DM_SUPABASE_ANON;
+}
+static NSString *const kDMRemotePatchesChanged = @"DMRemotePatchesChanged";
+static BOOL DMRemoteInMaintenance(NSString *packageID, NSString **message);
+static NSString *DMRemoteBadge(NSString *packageID);
+static void DMRemoteSync(BOOL force);
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wnullability-completeness"
 #pragma clang diagnostic ignored "-Wunused-parameter"
@@ -236,8 +259,27 @@ static NSString * _Nullable WQCanonicalRelativePath(NSString *raw) {
         _backupsDir = [_rootDir URLByAppendingPathComponent:@"Backups" isDirectory:YES];
         _indexURL = [_rootDir URLByAppendingPathComponent:@"index.json"];
         [self ensureDirectories];
+        [self seedDefaultPatches];
     }
     return self;
+}
+
+// Parches que vienen DENTRO de la app (carpeta DefaultPatches del bundle):
+// se importan una sola vez al primer arranque, sin red. Despues manda Supabase.
+- (void)seedDefaultPatches {
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    NSString *key = @"DMDefaultPatchesSeededV1";
+    if ([defaults boolForKey:key]) return;
+    [defaults setBool:YES forKey:key];
+    NSURL *dir = [NSBundle.mainBundle URLForResource:@"DefaultPatches" withExtension:nil];
+    if (!dir) return;
+    NSArray<NSURL *> *files = [self.fm contentsOfDirectoryAtURL:dir includingPropertiesForKeys:nil error:nil];
+    NSArray<NSURL *> *sorted = [files sortedArrayUsingSelector:@selector(compare:)];
+    for (NSURL *file in sorted) {
+        NSString *ext = file.pathExtension.lowercaseString;
+        if ([ext isEqualToString:@"dm"]) [self importDMFromURL:file error:nil];
+        else if ([ext isEqualToString:@"3105"]) [self importPatchFromURL:file password:nil error:nil];
+    }
 }
 
 - (void)ensureDirectories {
@@ -1242,6 +1284,11 @@ static NSString * _Nullable WQCanonicalRelativePath(NSString *raw) {
 
     NSMutableDictionary *entry = entries[idx];
     if (active) {
+        NSString *maintMessage = nil;
+        if (![self isProjectApplied:packageID] && DMRemoteInMaintenance(packageID, &maintMessage)) {
+            if (error) *error = WQPatchErr(12, maintMessage.length ? maintMessage : @"Este parche está en mantenimiento. Inténtalo más tarde.");
+            return NO;
+        }
         if ([self isProjectApplied:packageID]) return YES;
 
         NSURL *fileURL = [self.packagesDir URLByAppendingPathComponent:entry[@"filename"]];
@@ -2470,12 +2517,16 @@ typedef NS_ENUM(NSInteger, WQPatchEditRow) {
     self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc]
         initWithImage:[UIImage systemImageNamed:@"plus"] menu:menu];
 
+    // Parches remotos: al terminar una sincronización se vuelve a pintar la lista.
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(reloadPatches)
+                                               name:kDMRemotePatchesChanged object:nil];
     [self reloadPatches];
 }
 
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
     [self reloadPatches];
+    DMRemoteSync(NO);
 }
 
 - (void)reloadPatches {
@@ -2567,7 +2618,9 @@ typedef NS_ENUM(NSInteger, WQPatchEditRow) {
     NSInteger count = MAX((NSInteger)patch.rulesCount, 1);
     UILabel *subLbl = [[UILabel alloc] init];
     subLbl.numberOfLines = 2;
-    subLbl.text = [NSString stringWithFormat:@"%ld %@ ·\n%@", (long)count, count == 1 ? @"archivo" : @"archivos", target];
+    NSString *badge = DMRemoteBadge(patch.packageID);
+    subLbl.text = [NSString stringWithFormat:@"%ld %@ ·\n%@%@", (long)count, count == 1 ? @"archivo" : @"archivos", target,
+                   badge.length ? [@" · " stringByAppendingString:badge] : @""];
     subLbl.font = [UIFont systemFontOfSize:13 weight:UIFontWeightRegular];
     subLbl.textColor = [UIColor secondaryLabelColor];
     subLbl.translatesAutoresizingMaskIntoConstraints = NO;
@@ -2906,3 +2959,331 @@ void wq_import_patch3105_url(UIViewController * _Nullable host, NSURL *url) {
 }
 
 #pragma clang diagnostic pop
+
+
+#pragma mark - Parches por defecto desde Supabase (catálogo, mantenimiento)
+
+// El administrador (tu IPA admin) sube, elimina o pone en mantenimiento parches
+// en Supabase; esta app solo LEE con la clave anon:
+//  • app_config.maintenance = true  → pantalla de mantenimiento que bloquea la app.
+//  • patches.status = 'active'      → se descarga e importa solo.
+//  • patches.status = 'maintenance' → se descarga pero no se puede activar.
+//  • patches.status = 'hidden' o fila borrada → se elimina del dispositivo
+//    (si está activado, se elimina cuando el usuario lo desactive).
+//  • patches.version sube → se vuelve a descargar (si no está activado).
+// Si no hay red o Supabase falla, no se cambia nada (la app sigue funcionando).
+
+static NSString *const kDMRemoteStateKey = @"DMRemotePatchState";   // id remoto → {packageID, version, status, message}
+
+static BOOL DMRemoteConfigured(void) {
+    NSString *u = DMSupabaseURL();
+    NSString *k = DMSupabaseAnon();
+    return u.length > 0 && k.length > 0 && ![u containsString:@"TU-PROYECTO"] && ![k containsString:@"TU_ANON"];
+}
+
+static NSString *DMStr(id value) {
+    return [value isKindOfClass:[NSString class]] ? value : nil;
+}
+
+static NSDictionary *DMRemoteLoadState(void) {
+    return [NSUserDefaults.standardUserDefaults dictionaryForKey:kDMRemoteStateKey] ?: @{};
+}
+
+static void DMRemoteSaveState(NSDictionary *state) {
+    [NSUserDefaults.standardUserDefaults setObject:state forKey:kDMRemoteStateKey];
+}
+
+static BOOL DMRemoteInMaintenance(NSString *packageID, NSString **message) {
+    for (NSDictionary *st in DMRemoteLoadState().allValues) {
+        if (![st isKindOfClass:[NSDictionary class]] || ![DMStr(st[@"packageID"]) isEqualToString:packageID]) continue;
+        if (![DMStr(st[@"status"]) isEqualToString:@"maintenance"]) return NO;
+        if (message) *message = DMStr(st[@"message"]);
+        return YES;
+    }
+    return NO;
+}
+
+static NSString *DMRemoteBadge(NSString *packageID) {
+    for (NSDictionary *st in DMRemoteLoadState().allValues) {
+        if (![st isKindOfClass:[NSDictionary class]] || ![DMStr(st[@"packageID"]) isEqualToString:packageID]) continue;
+        return [DMStr(st[@"status"]) isEqualToString:@"maintenance"] ? @"🛠 En mantenimiento" : @"Oficial";
+    }
+    return nil;
+}
+
+#pragma mark Red
+
+static NSMutableURLRequest *DMSupabaseRequest(NSString *pathAndQuery) {
+    NSURL *url = [NSURL URLWithString:[DMSupabaseURL() stringByAppendingString:pathAndQuery]];
+    NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url
+                                                           cachePolicy:NSURLRequestReloadIgnoringLocalCacheData
+                                                       timeoutInterval:12];
+    [request setValue:DMSupabaseAnon() forHTTPHeaderField:@"apikey"];
+    [request setValue:[@"Bearer " stringByAppendingString:DMSupabaseAnon()] forHTTPHeaderField:@"Authorization"];
+    return request;
+}
+
+// `done` recibe el JSON (o nil si falló); se llama en un hilo de fondo.
+static void DMFetchJSON(NSString *pathAndQuery, void (^done)(id json)) {
+    NSURLSessionDataTask *task = [NSURLSession.sharedSession dataTaskWithRequest:DMSupabaseRequest(pathAndQuery)
+        completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        NSInteger status = [response isKindOfClass:[NSHTTPURLResponse class]] ? ((NSHTTPURLResponse *)response).statusCode : 0;
+        id json = nil;
+        if (!error && status == 200 && data.length > 0 && data.length < 2 * 1024 * 1024)
+            json = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+        done(json);
+    }];
+    [task resume];
+}
+
+// Descarga un archivo del bucket público a un temporal con su extensión. `done` en el hilo principal.
+static void DMDownloadPatch(NSString *filePath, NSString *ext, void (^done)(NSURL *fileURL)) {
+    NSString *encoded = [filePath stringByAddingPercentEncodingWithAllowedCharacters:NSCharacterSet.URLPathAllowedCharacterSet];
+    NSString *path = [NSString stringWithFormat:@"/storage/v1/object/public/%@/%@", DM_SUPABASE_BUCKET, encoded ?: filePath];
+    NSMutableURLRequest *request = DMSupabaseRequest(path);
+    request.timeoutInterval = 30;
+    NSURLSessionDownloadTask *task = [NSURLSession.sharedSession downloadTaskWithRequest:request
+        completionHandler:^(NSURL *location, NSURLResponse *response, NSError *error) {
+        NSInteger status = [response isKindOfClass:[NSHTTPURLResponse class]] ? ((NSHTTPURLResponse *)response).statusCode : 0;
+        NSURL *dest = nil;
+        if (!error && status == 200 && location) {
+            NSDictionary *attrs = [NSFileManager.defaultManager attributesOfItemAtPath:location.path error:nil];
+            if ([attrs fileSize] > 0 && [attrs fileSize] <= 20u * 1024u * 1024u) {
+                NSString *name = [NSString stringWithFormat:@"dm-%@.%@", NSUUID.UUID.UUIDString, ext];
+                dest = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:name]];
+                if (![NSFileManager.defaultManager moveItemAtURL:location toURL:dest error:nil]) dest = nil;
+            }
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{ done(dest); });
+    }];
+    [task resume];
+}
+
+#pragma mark Pantalla de mantenimiento (bloquea toda la app)
+
+@interface DMMaintenanceViewController : UIViewController
+@property (nonatomic, copy) NSString *message;
+@end
+
+@implementation DMMaintenanceViewController {
+    UILabel *_body;
+}
+
+- (void)setMessage:(NSString *)message {
+    _message = [message copy];
+    _body.text = _message;
+}
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.view.backgroundColor = UIColor.systemBackgroundColor;
+
+    UIImageView *icon = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"wrench.and.screwdriver.fill"]];
+    icon.tintColor = UIColor.systemOrangeColor;
+    icon.contentMode = UIViewContentModeScaleAspectFit;
+
+    UILabel *title = [UILabel new];
+    title.text = @"En mantenimiento";
+    title.font = [UIFont systemFontOfSize:26 weight:UIFontWeightBold];
+    title.textAlignment = NSTextAlignmentCenter;
+
+    _body = [UILabel new];
+    _body.text = self.message;
+    _body.numberOfLines = 0;
+    _body.textAlignment = NSTextAlignmentCenter;
+    _body.textColor = UIColor.secondaryLabelColor;
+    _body.font = [UIFont systemFontOfSize:16];
+
+    UIButtonConfiguration *config = [UIButtonConfiguration filledButtonConfiguration];
+    config.title = @"Reintentar";
+    config.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
+    UIButton *retry = [UIButton buttonWithConfiguration:config primaryAction:[UIAction actionWithHandler:^(__kindof UIAction *action) {
+        (void)action;
+        DMRemoteSync(YES);
+    }]];
+
+    UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[icon, title, _body, retry]];
+    stack.axis = UILayoutConstraintAxisVertical;
+    stack.alignment = UIStackViewAlignmentCenter;
+    stack.spacing = 16;
+    stack.translatesAutoresizingMaskIntoConstraints = NO;
+    icon.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.view addSubview:stack];
+    [NSLayoutConstraint activateConstraints:@[
+        [icon.widthAnchor constraintEqualToConstant:64],
+        [icon.heightAnchor constraintEqualToConstant:64],
+        [stack.centerYAnchor constraintEqualToAnchor:self.view.centerYAnchor],
+        [stack.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:32],
+        [stack.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-32],
+    ]];
+}
+
+@end
+
+static UIWindow *gDMMaintenanceWindow;
+
+static void DMSetMaintenance(BOOL on, NSString *message) {
+    if (!on) {
+        gDMMaintenanceWindow.hidden = YES;
+        gDMMaintenanceWindow = nil;
+        return;
+    }
+    NSString *text = message.length ? message : @"DM Files está en mantenimiento. Vuelve a intentarlo en unos minutos.";
+    if (gDMMaintenanceWindow) {
+        ((DMMaintenanceViewController *)gDMMaintenanceWindow.rootViewController).message = text;
+        return;
+    }
+    UIWindowScene *scene = nil;
+    for (UIScene *candidate in UIApplication.sharedApplication.connectedScenes) {
+        if ([candidate isKindOfClass:[UIWindowScene class]] && candidate.activationState == UISceneActivationStateForegroundActive) {
+            scene = (UIWindowScene *)candidate;
+            break;
+        }
+    }
+    UIWindow *window = scene ? [[UIWindow alloc] initWithWindowScene:scene] : [[UIWindow alloc] init];
+    window.windowLevel = UIWindowLevelAlert + 100;
+    DMMaintenanceViewController *vc = [DMMaintenanceViewController new];
+    vc.message = text;
+    window.rootViewController = vc;
+    [window makeKeyAndVisible];
+    gDMMaintenanceWindow = window;
+}
+
+#pragma mark Sincronización
+
+// Descarga en serie los parches de `queue` y los importa. Hilo principal.
+static void DMRemoteProcessDownloads(NSArray<NSDictionary *> *queue, NSUInteger index,
+                                     NSMutableDictionary *state, void (^done)(void)) {
+    if (index >= queue.count) {
+        DMRemoteSaveState(state);
+        done();
+        return;
+    }
+    NSDictionary *patch = queue[index];
+    NSString *remoteID = DMStr(patch[@"id"]);
+    NSString *filePath = DMStr(patch[@"file_path"]);
+    NSString *ext = [DMStr(patch[@"file_ext"]) isEqualToString:@"dm"] ? @"dm" : @"3105";
+    DMDownloadPatch(filePath, ext, ^(NSURL *file) {
+        if (file) {
+            WQPatchManager *manager = [WQPatchManager sharedManager];
+            NSMutableDictionary *entry = state[remoteID];
+            NSString *oldPackageID = DMStr(entry[@"packageID"]);
+            NSError *error = nil;
+            WQPatchItem *item = [manager importPatchFromURL:file password:nil error:&error];
+            if (item) {
+                // Un .dm se importa con id nuevo cada vez: se quita la copia anterior.
+                if (oldPackageID.length && ![oldPackageID isEqualToString:item.packageID])
+                    [manager deletePatchWithPackageID:oldPackageID error:nil];
+                entry[@"packageID"] = item.packageID;
+                entry[@"version"] = @([patch[@"version"] integerValue]);
+            }
+            [NSFileManager.defaultManager removeItemAtURL:file error:nil];
+        }
+        DMRemoteProcessDownloads(queue, index + 1, state, done);
+    });
+}
+
+// Compara el catálogo remoto con lo que hay en el dispositivo. Hilo principal.
+static void DMRemoteApplyCatalog(NSArray *catalog, void (^done)(void)) {
+    WQPatchManager *manager = [WQPatchManager sharedManager];
+    NSMutableDictionary<NSString *, WQPatchItem *> *byPackage = [NSMutableDictionary new];
+    for (WQPatchItem *item in [manager allPatches]) byPackage[item.packageID] = item;
+
+    NSMutableDictionary *state = [NSMutableDictionary new];
+    [DMRemoteLoadState() enumerateKeysAndObjectsUsingBlock:^(id key, id obj, BOOL *stop) {
+        (void)stop;
+        if ([key isKindOfClass:[NSString class]] && [obj isKindOfClass:[NSDictionary class]])
+            state[key] = [obj mutableCopy];
+    }];
+
+    NSMutableSet<NSString *> *remoteIDs = [NSMutableSet new];
+    NSMutableArray<NSDictionary *> *queue = [NSMutableArray new];
+    for (id raw in catalog) {
+        if (![raw isKindOfClass:[NSDictionary class]]) continue;
+        NSDictionary *patch = raw;
+        NSString *remoteID = DMStr(patch[@"id"]);
+        NSString *status = DMStr(patch[@"status"]);
+        if (!remoteID.length || !DMStr(patch[@"file_path"]).length) continue;
+        if (![status isEqualToString:@"active"] && ![status isEqualToString:@"maintenance"]) continue;   // hidden: se trata como borrado
+        [remoteIDs addObject:remoteID];
+
+        NSMutableDictionary *entry = state[remoteID] ?: [NSMutableDictionary new];
+        entry[@"status"] = status;
+        entry[@"message"] = DMStr(patch[@"maintenance_message"]) ?: @"";
+        entry[@"name"] = DMStr(patch[@"name"]) ?: @"";
+        state[remoteID] = entry;
+
+        WQPatchItem *local = DMStr(entry[@"packageID"]) ? byPackage[DMStr(entry[@"packageID"])] : nil;
+        NSInteger remoteVersion = [patch[@"version"] integerValue];
+        BOOL outdated = remoteVersion > [entry[@"version"] integerValue];
+        // Si está activado no se reemplaza: se actualiza cuando el usuario lo desactive.
+        if (!local || (outdated && !local.isApplied)) [queue addObject:patch];
+    }
+
+    // Eliminados u ocultos por el administrador.
+    for (NSString *remoteID in state.allKeys) {
+        if ([remoteIDs containsObject:remoteID]) continue;
+        NSString *packageID = DMStr(state[remoteID][@"packageID"]);
+        WQPatchItem *local = packageID.length ? byPackage[packageID] : nil;
+        if (!local) { [state removeObjectForKey:remoteID]; continue; }
+        if (local.isApplied) continue;   // se elimina cuando el usuario lo desactive
+        if ([manager deletePatchWithPackageID:packageID error:nil]) [state removeObjectForKey:remoteID];
+    }
+
+    DMRemoteProcessDownloads(queue, 0, state, done);
+}
+
+static BOOL gDMRemoteSyncing;
+
+static void DMRemoteSync(BOOL force) {
+    if (!DMRemoteConfigured() || gDMRemoteSyncing) return;
+    static CFAbsoluteTime last;
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    if (!force && now - last < 30) return;
+    last = now;
+    gDMRemoteSyncing = YES;
+
+    __block NSArray *config = nil, *catalog = nil;
+    dispatch_group_t group = dispatch_group_create();
+    dispatch_group_enter(group);
+    DMFetchJSON(@"/rest/v1/app_config?id=eq.1&select=maintenance,maintenance_message", ^(id json) {
+        if ([json isKindOfClass:[NSArray class]]) config = json;
+        dispatch_group_leave(group);
+    });
+    dispatch_group_enter(group);
+    DMFetchJSON(@"/rest/v1/patches?select=id,name,file_path,file_ext,version,status,maintenance_message,sort_order&order=sort_order.asc",
+                ^(id json) {
+        if ([json isKindOfClass:[NSArray class]]) catalog = json;
+        dispatch_group_leave(group);
+    });
+    dispatch_group_notify(group, dispatch_get_main_queue(), ^{
+        if (config) {
+            NSDictionary *row = [config.firstObject isKindOfClass:[NSDictionary class]] ? config.firstObject : nil;
+            DMSetMaintenance([row[@"maintenance"] boolValue], DMStr(row[@"maintenance_message"]));
+        }
+        if (!catalog) {   // sin red o error: no se toca nada
+            gDMRemoteSyncing = NO;
+            return;
+        }
+        DMRemoteApplyCatalog(catalog, ^{
+            gDMRemoteSyncing = NO;
+            [NSNotificationCenter.defaultCenter postNotificationName:kDMRemotePatchesChanged object:nil];
+        });
+    });
+}
+
+// Sincroniza cada vez que la app pasa a primer plano (sin tocar main.m).
+@interface DMRemoteBootstrap : NSObject
+@end
+
+@implementation DMRemoteBootstrap
++ (void)load {
+    [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification
+                                                    object:nil
+                                                     queue:NSOperationQueue.mainQueue
+                                                usingBlock:^(NSNotification *note) {
+        (void)note;
+        DMRemoteSync(NO);
+    }];
+}
+@end
