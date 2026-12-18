@@ -37,6 +37,8 @@ static NSString *const kDMRemotePatchesChanged = @"DMRemotePatchesChanged";
 static BOOL DMRemoteInMaintenance(NSString *packageID, NSString **message);
 static NSString *DMRemoteBadge(NSString *packageID);
 static void DMRemoteSync(BOOL force);
+static void DMGateBootstrap(void);
+static BOOL DMPatchMatchesSelectedMode(WQPatchItem *item);
 
 // Funciones AES-GCM de libcommonCrypto presentes en iOS
 extern CCCryptorStatus CCCryptorGCMOneshotEncrypt(
@@ -254,8 +256,14 @@ static NSString * _Nullable WQCanonicalRelativePath(NSString *raw) {
     self = [super init];
     if (self) {
         _fm = [NSFileManager defaultManager];
-        NSURL *docs = [_fm URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
-        _rootDir = [docs URLByAppendingPathComponent:@"WQPatches3105" isDirectory:YES];
+        // Application Support: NO se ve en la app Archivos (Documentos si). Migra lo viejo si existe.
+        NSURL *appSupport = [_fm URLsForDirectory:NSApplicationSupportDirectory inDomains:NSUserDomainMask].firstObject;
+        _rootDir = [appSupport URLByAppendingPathComponent:@"WQPatches3105" isDirectory:YES];
+        NSURL *legacyDocs = [[_fm URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject URLByAppendingPathComponent:@"WQPatches3105" isDirectory:YES];
+        if (![_fm fileExistsAtPath:_rootDir.path] && [_fm fileExistsAtPath:legacyDocs.path]) {
+            [_fm createDirectoryAtURL:_rootDir.URLByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
+            [_fm moveItemAtURL:legacyDocs toURL:_rootDir error:nil];
+        }
         _packagesDir = [_rootDir URLByAppendingPathComponent:@"Packages" isDirectory:YES];
         _backupsDir = [_rootDir URLByAppendingPathComponent:@"Backups" isDirectory:YES];
         _indexURL = [_rootDir URLByAppendingPathComponent:@"index.json"];
@@ -265,6 +273,7 @@ static NSString * _Nullable WQCanonicalRelativePath(NSString *raw) {
 }
 
 - (void)ensureDirectories {
+    [self.rootDir setResourceValue:@YES forKey:NSURLIsExcludedFromBackupKey error:nil];
     [self.fm createDirectoryAtURL:self.packagesDir withIntermediateDirectories:YES attributes:nil error:nil];
     [self.fm createDirectoryAtURL:self.backupsDir withIntermediateDirectories:YES attributes:nil error:nil];
 }
@@ -2512,7 +2521,11 @@ typedef NS_ENUM(NSInteger, WQPatchEditRow) {
 }
 
 - (void)reloadPatches {
-    self.patches = [[WQPatchManager sharedManager] allPatches];
+    NSMutableArray<WQPatchItem *> *filtered = [NSMutableArray new];
+    for (WQPatchItem *item in [[WQPatchManager sharedManager] allPatches]) {
+        if (DMPatchMatchesSelectedMode(item)) [filtered addObject:item];
+    }
+    self.patches = filtered;
     [self.tableView reloadData];
 }
 
@@ -2953,6 +2966,7 @@ void wq_import_patch3105_url(UIViewController * _Nullable host, NSURL *url) {
 // Si no hay red o Supabase falla, no se cambia nada (la app sigue funcionando).
 
 static NSString *const kDMRemoteStateKey = @"DMRemotePatchState";   // id remoto → {packageID, version, status, message}
+static NSString *const kDMRemoteMaintCacheKey = @"DMRemoteMaintCache"; // {on, msg} ultimo estado conocido (pantalla al instante al abrir)
 
 static BOOL DMRemoteConfigured(void) {
     NSString *u = DMSupabaseURL();
@@ -2970,6 +2984,17 @@ static NSDictionary *DMRemoteLoadState(void) {
 
 static void DMRemoteSaveState(NSDictionary *state) {
     [NSUserDefaults.standardUserDefaults setObject:state forKey:kDMRemoteStateKey];
+}
+
+static void DMSetMaintenance(BOOL on, NSString *message);
+
+static void DMCacheMaintenance(BOOL on, NSString *message) {
+    [NSUserDefaults.standardUserDefaults setObject:@{ @"on": @(on), @"msg": message ?: @"" } forKey:kDMRemoteMaintCacheKey];
+}
+
+static void DMApplyCachedMaintenance(void) {
+    NSDictionary *c = [NSUserDefaults.standardUserDefaults dictionaryForKey:kDMRemoteMaintCacheKey];
+    if ([c isKindOfClass:[NSDictionary class]]) DMSetMaintenance([c[@"on"] boolValue], DMStr(c[@"msg"]));
 }
 
 static BOOL DMRemoteInMaintenance(NSString *packageID, NSString **message) {
@@ -3015,7 +3040,24 @@ static void DMFetchJSON(NSString *pathAndQuery, void (^done)(id json)) {
     [task resume];
 }
 
-// Descarga un archivo del bucket público a un temporal con su extensión. `done` en el hilo principal.
+// POST JSON a Supabase; `done` recibe el JSON (o nil), en hilo de fondo como DMFetchJSON.
+static void DMPostJSON(NSString *pathAndQuery, NSDictionary *body, void (^done)(id json)) {
+    NSMutableURLRequest *request = DMSupabaseRequest(pathAndQuery);
+    request.HTTPMethod = @"POST";
+    request.HTTPBody = [NSJSONSerialization dataWithJSONObject:body ?: @{} options:0 error:nil];
+    [request setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+    NSURLSessionDataTask *task = [NSURLSession.sharedSession dataTaskWithRequest:request
+        completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        NSInteger status = [response isKindOfClass:[NSHTTPURLResponse class]] ? ((NSHTTPURLResponse *)response).statusCode : 0;
+        id json = nil;
+        if (!error && (status == 200 || status == 201) && data.length > 0)
+            json = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+        done(json);
+    }];
+    [task resume];
+}
+
+// Descarga un archivo del bucket privado a un temporal con su extensión. `done` en el hilo principal.
 static void DMDownloadPatch(NSString *filePath, NSString *ext, void (^done)(NSURL *fileURL)) {
     NSString *encoded = [filePath stringByAddingPercentEncodingWithAllowedCharacters:NSCharacterSet.URLPathAllowedCharacterSet];
     NSString *path = [NSString stringWithFormat:@"/storage/v1/object/%@/%@", DM_SUPABASE_BUCKET, encoded ?: filePath]; // bucket privado: va con apikey anon
@@ -3190,6 +3232,7 @@ static void DMRemoteApplyCatalog(NSArray *catalog, void (^done)(void)) {
         entry[@"status"] = status;
         entry[@"message"] = DMStr(patch[@"maintenance_message"]) ?: @"";
         entry[@"name"] = DMStr(patch[@"name"]) ?: @"";
+        entry[@"mode"] = DMStr(patch[@"mode"]) ?: @"both";
         state[remoteID] = entry;
 
         WQPatchItem *local = DMStr(entry[@"packageID"]) ? byPackage[DMStr(entry[@"packageID"])] : nil;
@@ -3222,33 +3265,319 @@ static void DMRemoteSync(BOOL force) {
     last = now;
     gDMRemoteSyncing = YES;
 
-    __block NSArray *config = nil, *catalog = nil;
-    dispatch_group_t group = dispatch_group_create();
-    dispatch_group_enter(group);
-    DMFetchJSON(@"/rest/v1/app_config?id=eq.1&select=maintenance,maintenance_message", ^(id json) {
-        if ([json isKindOfClass:[NSArray class]]) config = json;
-        dispatch_group_leave(group);
-    });
-    dispatch_group_enter(group);
-    DMFetchJSON(@"/rest/v1/patches?select=id,name,file_path,file_ext,version,status,maintenance_message,sort_order&order=sort_order.asc",
-                ^(id json) {
-        if ([json isKindOfClass:[NSArray class]]) catalog = json;
-        dispatch_group_leave(group);
-    });
-    dispatch_group_notify(group, dispatch_get_main_queue(), ^{
-        if (config) {
-            NSDictionary *row = [config.firstObject isKindOfClass:[NSDictionary class]] ? config.firstObject : nil;
-            DMSetMaintenance([row[@"maintenance"] boolValue], DMStr(row[@"maintenance_message"]));
-        }
-        if (!catalog) {   // sin red o error: no se toca nada
-            gDMRemoteSyncing = NO;
-            return;
-        }
-        DMRemoteApplyCatalog(catalog, ^{
+    __block BOOL configDone = NO, catalogDone = NO;
+    void (^finish)(void) = ^{
+        if (configDone && catalogDone) {
             gDMRemoteSyncing = NO;
             [NSNotificationCenter.defaultCenter postNotificationName:kDMRemotePatchesChanged object:nil];
+        }
+    };
+
+    // 1) Configuracion PRIMERO y por su cuenta: la pantalla de mantenimiento
+    //    aparece en cuanto llega, sin esperar el catalogo.
+    DMFetchJSON(@"/rest/v1/app_config?id=eq.1&select=maintenance,maintenance_message", ^(id json) {
+        if ([json isKindOfClass:[NSArray class]]) {
+            NSDictionary *row = [json.firstObject isKindOfClass:[NSDictionary class]] ? json.firstObject : nil;
+            BOOL on = [row[@"maintenance"] boolValue];
+            NSString *msg = DMStr(row[@"maintenance_message"]);
+            DMCacheMaintenance(on, msg);
+            dispatch_async(dispatch_get_main_queue(), ^{ DMSetMaintenance(on, msg); });
+        }
+        configDone = YES;
+        finish();
+    });
+
+    // 2) Catalogo de parches (en segundo plano, no bloquea el mantenimiento).
+    DMFetchJSON(@"/rest/v1/patches?select=id,name,file_path,file_ext,version,status,maintenance_message,sort_order,mode&order=sort_order.asc",
+                ^(id json) {
+        if (![json isKindOfClass:[NSArray class]]) { catalogDone = YES; finish(); return; }
+        DMRemoteApplyCatalog(json, ^{ catalogDone = YES; finish(); });
+    });
+}
+
+
+#pragma mark - Acceso (login con key, modo Normal/Max, key revocada/congelada)
+
+typedef NS_ENUM(NSInteger, DMGateState) {
+    DMGateStateLogin,
+    DMGateStateMode,
+    DMGateStateRevoked,
+    DMGateStateFrozen
+};
+
+static void DMGateShow(DMGateState state, NSString *message);
+static void DMGateDismiss(void);
+static void DMGateValidateKey(NSString *key, void (^done)(NSString * _Nullable status, NSString * _Nullable mode, NSString * _Nullable expires));
+
+@interface DMGateViewController : UIViewController
+@property (nonatomic, assign) DMGateState gateState;
+@property (nonatomic, copy) NSString *gateMessage;
+@property (nonatomic, strong) UITextField *keyField;
+- (void)rebuild;
+@end
+
+@implementation DMGateViewController
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.view.backgroundColor = UIColor.systemBackgroundColor;
+    [self rebuild];
+}
+
+- (UILabel *)labelWithText:(NSString *)text font:(UIFont *)font color:(UIColor *)color {
+    UILabel *l = [UILabel new];
+    l.text = text;
+    l.font = font;
+    l.textColor = color;
+    l.textAlignment = NSTextAlignmentCenter;
+    l.numberOfLines = 0;
+    return l;
+}
+
+- (UIButton *)filledButton:(NSString *)title action:(SEL)action tag:(NSInteger)tag {
+    UIButtonConfiguration *config = [UIButtonConfiguration filledButtonConfiguration];
+    config.title = title;
+    config.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
+    UIButton *b = [UIButton buttonWithConfiguration:config primaryAction:[UIAction actionWithHandler:^(__kindof UIAction *a) {
+        (void)a;
+        [self performSelector:action];
+    }]];
+    b.tag = tag;
+    [b.widthAnchor constraintEqualToConstant:260].active = YES;
+    return b;
+}
+
+- (void)rebuild {
+    for (UIView *v in self.view.subviews) [v removeFromSuperview];
+    NSString *icon = @"lock.fill", *title = @"DM Files", *msg = nil;
+    UIColor *tint = UIColor.systemBlueColor;
+    switch (self.gateState) {
+        case DMGateStateLogin:
+            title = @"Iniciar sesión";
+            msg = @"Escribe tu key de acceso para entrar.";
+            break;
+        case DMGateStateMode:
+            icon = @"gamecontroller.fill";
+            title = @"Elige tu modo";
+            msg = @"Selecciona la versión de Free Fire que usas.";
+            break;
+        case DMGateStateRevoked:
+            icon = @"slash.circle.fill";
+            title = @"Key revocada";
+            msg = @"Esta key fue revocada y ya no puede usarse. Contacta al administrador.";
+            tint = UIColor.systemRedColor;
+            break;
+        case DMGateStateFrozen:
+            icon = @"snowflake";
+            title = @"Key congelada";
+            msg = @"Esta key está congelada temporalmente. Inténtalo más tarde.";
+            tint = UIColor.systemTealColor;
+            break;
+    }
+    if (self.gateMessage.length) msg = self.gateMessage;
+    UIImageView *iv = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:icon]];
+    iv.tintColor = tint;
+    iv.contentMode = UIViewContentModeScaleAspectFit;
+    [iv.heightAnchor constraintEqualToConstant:64].active = YES;
+    [iv.widthAnchor constraintEqualToConstant:64].active = YES;
+
+    UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[
+        iv,
+        [self labelWithText:title font:[UIFont boldSystemFontOfSize:26] color:UIColor.labelColor],
+        [self labelWithText:msg ?: @"" font:[UIFont systemFontOfSize:16] color:UIColor.secondaryLabelColor],
+    ]];
+    stack.axis = UILayoutConstraintAxisVertical;
+    stack.alignment = UIStackViewAlignmentCenter;
+    stack.spacing = 16;
+    stack.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.view addSubview:stack];
+
+    if (self.gateState == DMGateStateLogin) {
+        UITextField *tf = [[UITextField alloc] initWithFrame:CGRectZero];
+        tf.placeholder = @"Tu key de acceso";
+        tf.borderStyle = UITextBorderStyleRoundedRect;
+        tf.autocapitalizationType = UITextAutocapitalizationTypeNone;
+        tf.autocorrectionType = UITextAutocorrectionTypeNo;
+        tf.clearButtonMode = UITextFieldViewModeWhileEditing;
+        tf.textAlignment = NSTextAlignmentCenter;
+        [tf.widthAnchor constraintEqualToConstant:280].active = YES;
+        self.keyField = tf;
+        [stack addArrangedSubview:tf];
+        [stack addArrangedSubview:[self filledButton:@"Entrar" action:@selector(loginTapped) tag:0]];
+    } else if (self.gateState == DMGateStateMode) {
+        [stack addArrangedSubview:[self filledButton:@"FF NORMAL" action:@selector(modeTapped:) tag:0]];
+        [stack addArrangedSubview:[self filledButton:@"FF MAX" action:@selector(modeTapped:) tag:1]];
+    } else {
+        [stack addArrangedSubview:[self filledButton:@"Reintentar" action:@selector(retryTapped) tag:0]];
+    }
+
+    [NSLayoutConstraint activateConstraints:@[
+        [stack.centerYAnchor constraintEqualToAnchor:self.view.centerYAnchor],
+        [stack.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:24],
+        [stack.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-24],
+    ]];
+}
+
+- (void)loginTapped {
+    NSString *key = [self.keyField.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+    if (!key.length) {
+        self.gateMessage = @"Escribe tu key primero.";
+        [self rebuild];
+        return;
+    }
+    DMGateValidateKey(key, ^(NSString *status, NSString *mode, NSString *expires) {
+        (void)expires;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+            if (!status) {
+                self.gateMessage = @"Sin conexión o key no válida. Revisa tu internet e inténtalo de nuevo.";
+                [self rebuild];
+                return;
+            }
+            [d setObject:key forKey:@"DMGateKey"];
+            [d setObject:status forKey:@"DMGateStatus"];
+            [d setObject:mode ?: @"both" forKey:@"DMGateMode"];
+            if ([status isEqualToString:@"active"]) {
+                if ([mode isEqualToString:@"both"] && ![d stringForKey:@"DMSelectedMode"].length) {
+                    self.gateMessage = nil;
+                    self.gateState = DMGateStateMode;
+                    [self rebuild];
+                } else {
+                    if (![d stringForKey:@"DMSelectedMode"].length && mode.length && ![mode isEqualToString:@"both"])
+                        [d setObject:mode forKey:@"DMSelectedMode"];
+                    DMGateDismiss();
+                    [NSNotificationCenter.defaultCenter postNotificationName:kDMRemotePatchesChanged object:nil];
+                }
+            } else if ([status isEqualToString:@"revoked"]) {
+                self.gateMessage = nil; self.gateState = DMGateStateRevoked; [self rebuild];
+            } else if ([status isEqualToString:@"frozen"]) {
+                self.gateMessage = nil; self.gateState = DMGateStateFrozen; [self rebuild];
+            } else {
+                self.gateMessage = @"Key no válida o vencida.";
+                self.gateState = DMGateStateLogin;
+                [self rebuild];
+            }
         });
     });
+}
+
+- (void)modeTapped:(UIButton *)sender {
+    [NSUserDefaults.standardUserDefaults setObject:(sender.tag == 1 ? @"max" : @"normal") forKey:@"DMSelectedMode"];
+    DMGateDismiss();
+    [NSNotificationCenter.defaultCenter postNotificationName:kDMRemotePatchesChanged object:nil];
+}
+
+- (void)retryTapped {
+    NSString *key = [NSUserDefaults.standardUserDefaults stringForKey:@"DMGateKey"];
+    if (!key.length) {
+        self.gateMessage = nil;
+        self.gateState = DMGateStateLogin;
+        [self rebuild];
+        return;
+    }
+    DMGateValidateKey(key, ^(NSString *status, NSString *mode, NSString *expires) {
+        (void)expires;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+            if (!status) return; // sin red: se queda en la pantalla de bloqueo actual
+            [d setObject:status forKey:@"DMGateStatus"];
+            [d setObject:mode ?: @"both" forKey:@"DMGateMode"];
+            if ([status isEqualToString:@"active"]) {
+                if ([mode isEqualToString:@"both"] && ![d stringForKey:@"DMSelectedMode"].length) {
+                    self.gateMessage = nil; self.gateState = DMGateStateMode; [self rebuild];
+                } else {
+                    if (![d stringForKey:@"DMSelectedMode"].length && mode.length && ![mode isEqualToString:@"both"])
+                        [d setObject:mode forKey:@"DMSelectedMode"];
+                    DMGateDismiss();
+                    [NSNotificationCenter.defaultCenter postNotificationName:kDMRemotePatchesChanged object:nil];
+                }
+            } else if ([status isEqualToString:@"revoked"]) {
+                self.gateMessage = nil; self.gateState = DMGateStateRevoked; [self rebuild];
+            } else if ([status isEqualToString:@"frozen"]) {
+                self.gateMessage = nil; self.gateState = DMGateStateFrozen; [self rebuild];
+            } else {
+                self.gateMessage = nil; self.gateState = DMGateStateLogin; [self rebuild];
+            }
+        });
+    });
+}
+
+@end
+
+static UIWindow *gDMGateWindow;
+
+static void DMGateDismiss(void) {
+    gDMGateWindow.hidden = YES;
+    gDMGateWindow = nil;
+}
+
+static void DMGateShow(DMGateState state, NSString *message) {
+    UIWindowScene *scene = nil;
+    for (UIScene *candidate in UIApplication.sharedApplication.connectedScenes) {
+        if ([candidate isKindOfClass:[UIWindowScene class]] && candidate.activationState == UISceneActivationStateForegroundActive) {
+            scene = (UIWindowScene *)candidate;
+            break;
+        }
+    }
+    if (!gDMGateWindow) {
+        gDMGateWindow = scene ? [[UIWindow alloc] initWithWindowScene:scene] : [[UIWindow alloc] init];
+        gDMGateWindow.windowLevel = UIWindowLevelAlert + 90; // debajo del mantenimiento (+100)
+        gDMGateWindow.rootViewController = [DMGateViewController new];
+    }
+    DMGateViewController *vc = (DMGateViewController *)gDMGateWindow.rootViewController;
+    vc.gateState = state;
+    vc.gateMessage = message;
+    [vc rebuild];
+    [gDMGateWindow makeKeyAndVisible];
+}
+
+static void DMGateValidateKey(NSString *key, void (^done)(NSString * _Nullable status, NSString * _Nullable mode, NSString * _Nullable expires)) {
+    DMPostJSON(@"/rest/v1/rpc/validate_access_key", @{ @"k": key }, ^(id json) {
+        NSDictionary *row = [json isKindOfClass:[NSArray class]] ? json.firstObject : ([json isKindOfClass:[NSDictionary class]] ? json : nil);
+        done(DMStr(row[@"status"]), DMStr(row[@"mode"]), DMStr(row[@"expires_at"]));
+    });
+}
+
+static void DMGateBootstrap(void) {
+    if (!DMRemoteConfigured() || gDMGateWindow) return;
+    NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+    NSString *key = [d stringForKey:@"DMGateKey"];
+    if (!key.length) {
+        DMGateShow(DMGateStateLogin, nil);
+        return;
+    }
+    DMGateValidateKey(key, ^(NSString *status, NSString *mode, NSString *expires) {
+        (void)expires;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (!status) return; // sin red: seguir offline con lo cacheado
+            [d setObject:status forKey:@"DMGateStatus"];
+            [d setObject:mode ?: @"both" forKey:@"DMGateMode"];
+            if ([status isEqualToString:@"revoked"]) DMGateShow(DMGateStateRevoked, nil);
+            else if ([status isEqualToString:@"frozen"]) DMGateShow(DMGateStateFrozen, nil);
+            else if ([status isEqualToString:@"active"] && [mode isEqualToString:@"both"] && ![d stringForKey:@"DMSelectedMode"].length)
+                DMGateShow(DMGateStateMode, nil);
+            else if (![status isEqualToString:@"active"])
+                DMGateShow(DMGateStateLogin, @"Key no válida o vencida.");
+        });
+    });
+}
+
+static BOOL DMPatchMatchesSelectedMode(WQPatchItem *item) {
+    NSString *sel = [NSUserDefaults.standardUserDefaults stringForKey:@"DMSelectedMode"];
+    if (!sel.length) return YES;
+    for (NSDictionary *st in DMRemoteLoadState().allValues) {
+        if (![st isKindOfClass:[NSDictionary class]]) continue;
+        if (![DMStr(st[@"packageID"]) isEqualToString:item.packageID]) continue;
+        NSString *m = DMStr(st[@"mode"]);
+        if ([m isEqualToString:@"normal"] || [m isEqualToString:@"max"]) return [m isEqualToString:sel];
+        break; // both/otro: ver por bundleIDs abajo
+    }
+    BOOL hasMax = NO;
+    for (NSString *bid in item.bundleIdentifiers) {
+        if ([bid.lowercaseString containsString:@"freefiremax"]) { hasMax = YES; break; }
+    }
+    if ([sel isEqualToString:@"max"]) return hasMax || item.bundleIdentifiers.count == 0;
+    return !hasMax;
 }
 
 // Sincroniza cada vez que la app pasa a primer plano (sin tocar main.m).
@@ -3257,11 +3586,14 @@ static void DMRemoteSync(BOOL force) {
 
 @implementation DMRemoteBootstrap
 + (void)load {
+    DMApplyCachedMaintenance();
     [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification
                                                     object:nil
                                                      queue:NSOperationQueue.mainQueue
                                                 usingBlock:^(NSNotification *note) {
         (void)note;
+        DMApplyCachedMaintenance();
+        DMGateBootstrap();
         DMRemoteSync(NO);
     }];
 }

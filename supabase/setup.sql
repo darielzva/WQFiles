@@ -60,7 +60,37 @@ create policy "patches lectura anon"
 -- Escritura solo con service_role (tu script de subida / panel admin).
 -- (service_role salta RLS, no hace falta policy de insert para la app.)
 
--- 5) Ejemplo de fila (descomenta tras subir el archivo al bucket)
+-- 5) Keys de acceso (login de la app) + modo Normal/Max por parche
+alter table public.patches add column if not exists mode text not null default 'both'
+  check (mode in ('normal','max','both'));
+
+create table if not exists public.access_keys (
+  key text primary key,
+  status text not null default 'active' check (status in ('active','revoked','frozen')),
+  mode text not null default 'both' check (mode in ('normal','max','both')),
+  expires_at timestamptz,
+  note text not null default '',
+  created_at timestamptz not null default now()
+);
+alter table public.access_keys enable row level security;
+grant select on public.access_keys to service_role;
+grant insert, update, delete on public.access_keys to service_role;
+
+-- La app valida su key con esta funcion (no puede listar las keys: solo sabe
+-- el estado de la key que ella misma manda). SECURITY DEFINER + sin grant de
+-- tabla para anon = ni siquiera puede leer la tabla directamente.
+create or replace function public.validate_access_key(k text)
+returns table(status text, mode text, expires_at timestamptz)
+language sql security definer stable
+as $$
+  select ak.status, ak.mode, ak.expires_at
+  from public.access_keys ak
+  where ak.key = k
+    and (ak.expires_at is null or ak.expires_at > now())
+$$;
+grant execute on function public.validate_access_key(text) to anon, authenticated, service_role;
+
+-- 6) Ejemplo de fila (descomenta tras subir el archivo al bucket)
 -- insert into public.patches (id, name, file_path, file_ext, version, status, sort_order)
 -- values ('holo-flash', 'Holo Armas FLASH', 'holo-flash.dm', 'dm', 1, 'active', 1)
 -- on conflict (id) do update set

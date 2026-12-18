@@ -66,6 +66,8 @@
         <div><label>ID (vacío = del archivo)</label><input id="fId" placeholder="holo-flash"></div>
         <div style="flex:0"><label>Estado</label>
           <select id="fStatus"><option value="active">Activo</option><option value="maintenance">Mantenimiento</option><option value="hidden">Oculto</option></select></div>
+        <div style="flex:0"><label>Modo</label>
+          <select id="fMode"><option value="both">Ambos</option><option value="normal">FF Normal</option><option value="max">FF Max</option></select></div>
         <div style="flex:0"><label>Orden</label><input id="fSort" type="number" value="0" style="width:80px"></div>
         <button class="primary" type="submit">Subir y publicar</button>
       </div>
@@ -76,6 +78,20 @@
   <div class="card">
     <h2 style="margin-top:0">📋 Parches en Supabase</h2>
     <div id="listWrap" class="muted">Sin datos todavía — conecta y pulsa Recargar.</div>
+  </div>
+
+
+  <div class="card">
+    <h2 style="margin-top:0">🔑 Keys de acceso (login de la app)</h2>
+    <div class="row">
+      <div style="flex:2"><label>Key generada (cópiala ahora, no se vuelve a mostrar completa)</label><input id="newKey" readonly placeholder="Pulsa Generar"></div>
+      <div style="flex:0"><label>Modo</label>
+        <select id="keyMode"><option value="both">Ambos (elige en la app)</option><option value="normal">FF Normal</option><option value="max">FF Max</option></select></div>
+      <div style="flex:2"><label>Nota (dueño, etc.)</label><input id="keyNote" placeholder="Ej: cliente Juan"></div>
+      <button id="genKeyBtn">Generar key</button>
+      <button id="createKeyBtn" class="primary">Crear key</button>
+    </div>
+    <div id="keysWrap" class="muted" style="margin-top:10px">Sin cargar…</div>
   </div>
 
   <h2>Registro</h2>
@@ -112,6 +128,7 @@ async function loadAll(){
     $('globMaint').checked = !!row.maintenance;
     $('globMsg').value = row.maintenance_message || '';
     patches = await api('/rest/v1/patches?select=*&order=sort_order.asc,created_at.asc', { headers: hdr() });
+    loadKeys();
     render();
     log('Cargado: ' + patches.length + ' parche(s).');
   }catch(e){ log('Error al cargar: ' + e.message); }
@@ -119,12 +136,13 @@ async function loadAll(){
 
 function render(){
   if (!patches.length){ $('listWrap').innerHTML = '<span class="muted">No hay parches todavía. Sube el primero arriba 👆</span>'; return; }
-  $('listWrap').innerHTML = '<table><thead><tr><th>Nombre</th><th>ID</th><th>Archivo</th><th>v</th><th>Estado</th><th>Orden</th><th>Acciones</th></tr></thead><tbody>' +
+  $('listWrap').innerHTML = '<table><thead><tr><th>Nombre</th><th>ID</th><th>Archivo</th><th>v</th><th>Modo</th><th>Estado</th><th>Orden</th><th>Acciones</th></tr></thead><tbody>' +
     patches.map(p => '<tr data-id="' + p.id + '">' +
       '<td><b>' + esc(p.name || p.id) + '</b></td>' +
       '<td class="muted">' + esc(p.id) + '</td>' +
       '<td class="muted">' + esc(p.file_path) + ' (' + esc(p.file_ext) + ')</td>' +
       '<td>v' + p.version + '</td>' +
+      '<td>' + esc(p.mode || 'both') + '</td>' +
       '<td>' + badge(p.status) + '</td>' +
       '<td>' + (p.sort_order ?? 0) + '</td>' +
       '<td style="white-space:nowrap">' +
@@ -211,7 +229,7 @@ $('addForm').onsubmit = async ev => {
     log('Subiendo ' + file.name + ' al bucket...');
     await uploadObject(file);
     const fila = { id, name: $('fName').value.trim() || id, file_path: file.name, file_ext: ext,
-      version: prev ? (prev.version || 0) + 1 : 1, status: $('fStatus').value,
+      version: prev ? (prev.version || 0) + 1 : 1, status: $('fStatus').value, mode: $('fMode').value,
       sort_order: parseInt($('fSort').value || '0', 10), maintenance_message: prev ? (prev.maintenance_message || '') : '' };
     await api('/rest/v1/patches', { method: 'POST',
       headers: hdr({ 'Content-Type': 'application/json', Prefer: 'resolution=merge-duplicates,return=minimal' }),
@@ -220,6 +238,63 @@ $('addForm').onsubmit = async ev => {
     ev.target.reset(); $('fSort').value = 0;
     await loadAll();
   }catch(e){ log('Error al publicar: ' + e.message); }
+};
+
+
+async function loadKeys(){
+  try{
+    const rows = await api('/rest/v1/access_keys?select=key,status,mode,expires_at,note,created_at&order=created_at.desc', { headers: hdr() });
+    const w = $('keysWrap');
+    if (!rows.length){ w.innerHTML = '<span class="muted">No hay keys todavía. Genera la primera arriba 👆</span>'; return; }
+    w.innerHTML = '<table><thead><tr><th>Key</th><th>Estado</th><th>Modo</th><th>Dueño/Nota</th><th>Vence</th><th>Acciones</th></tr></thead><tbody>' +
+      rows.map(k => '<tr data-key="' + esc(k.key) + '">' +
+        '<td><code>' + esc(k.key) + '</code></td>' +
+        '<td>' + badge(k.status) + '</td>' +
+        '<td>' + esc(k.mode || 'both') + '</td>' +
+        '<td class="muted">' + esc(k.note || '') + '</td>' +
+        '<td class="muted">' + (k.expires_at ? esc(k.expires_at.slice(0,10)) : '—') + '</td>' +
+        '<td style="white-space:nowrap">' +
+          '<button class="ghost kAct" title="Activar">✅</button>' +
+          '<button class="ghost kFreeze" title="Congelar">❄️</button>' +
+          '<button class="ghost kRevoke" title="Revocar">🚫</button>' +
+          '<button class="danger kDel">🗑</button>' +
+        '</td></tr>').join('') + '</tbody></table>';
+    w.querySelectorAll('tr[data-key]').forEach(tr => {
+      const key = tr.dataset.key;
+      const setStatus = async st => {
+        await api('/rest/v1/access_keys?key=eq.' + encodeURIComponent(key), { method: 'PATCH',
+          headers: hdr({ 'Content-Type': 'application/json', Prefer: 'return=minimal' }),
+          body: JSON.stringify({ status: st }) });
+        log('Key ' + key.slice(0,4) + '… → ' + st); loadKeys();
+      };
+      tr.querySelector('.kAct').onclick = () => setStatus('active');
+      tr.querySelector('.kFreeze').onclick = () => setStatus('frozen');
+      tr.querySelector('.kRevoke').onclick = () => { if (confirm('¿Revocar esta key? El usuario verá la pantalla de key revocada.')) setStatus('revoked'); };
+      tr.querySelector('.kDel').onclick = async () => {
+        if (!confirm('¿Borrar esta key para siempre?')) return;
+        await api('/rest/v1/access_keys?key=eq.' + encodeURIComponent(key), { method: 'DELETE', headers: hdr() });
+        log('Key borrada.'); loadKeys();
+      };
+    });
+  }catch(e){ log('Error al cargar keys: ' + e.message); }
+}
+function genRandomKey(){
+  const abc = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const arr = new Uint8Array(16); crypto.getRandomValues(arr);
+  return Array.from(arr, b => abc[b % abc.length]).join('-');
+}
+$('genKeyBtn').onclick = () => { $('newKey').value = genRandomKey(); };
+$('createKeyBtn').onclick = async () => {
+  const key = $('newKey').value.trim();
+  if (!key){ alert('Primero pulsa Generar.'); return; }
+  try{
+    await api('/rest/v1/access_keys', { method: 'POST',
+      headers: hdr({ 'Content-Type': 'application/json', Prefer: 'return=minimal' }),
+      body: JSON.stringify({ key, status: 'active', mode: $('keyMode').value, note: $('keyNote').value.trim() }) });
+    log('Key creada (' + $('keyMode').value + '): ' + key);
+    $('keyNote').value = '';
+    loadKeys();
+  }catch(e){ log('Error al crear key: ' + e.message); }
 };
 
 const savedUrl = localStorage.getItem('sb_url');
