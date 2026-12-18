@@ -3039,7 +3039,7 @@ static void DMFetchJSON(NSString *pathAndQuery, void (^done)(id json)) {
 // Descarga un archivo del bucket público a un temporal con su extensión. `done` en el hilo principal.
 static void DMDownloadPatch(NSString *filePath, NSString *ext, void (^done)(NSURL *fileURL)) {
     NSString *encoded = [filePath stringByAddingPercentEncodingWithAllowedCharacters:NSCharacterSet.URLPathAllowedCharacterSet];
-    NSString *path = [NSString stringWithFormat:@"/storage/v1/object/public/%@/%@", DM_SUPABASE_BUCKET, encoded ?: filePath];
+    NSString *path = [NSString stringWithFormat:@"/storage/v1/object/%@/%@", DM_SUPABASE_BUCKET, encoded ?: filePath]; // bucket privado: va con apikey anon
     NSMutableURLRequest *request = DMSupabaseRequest(path);
     request.timeoutInterval = 30;
     NSURLSessionDownloadTask *task = [NSURLSession.sharedSession downloadTaskWithRequest:request

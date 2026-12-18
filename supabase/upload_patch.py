@@ -104,7 +104,7 @@ def main(argv):
         data=json.dumps(fila).encode('utf-8'), ctype='application/json',
         extra={'Prefer': 'resolution=merge-duplicates,return=minimal'})
 
-    print('OK. URL publica: %s/storage/v1/object/public/patches/%s' % (url_base, file_path))
+    print('OK. Ruta en el bucket: patches/%s (privado: solo se descarga con la anon key de la app)' % file_path)
     print('La app lo descarga sola en el proximo arranque (si version subio y no esta activado).')
     return 0
 

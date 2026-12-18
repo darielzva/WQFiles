@@ -39,14 +39,17 @@ drop policy if exists "patches lectura publica" on public.patches;
 create policy "patches lectura publica"
   on public.patches for select using (true);
 
--- 4) Bucket publico de archivos de parches
+-- 4) Bucket PRIVADO de archivos de parches: sin la anon key no se descarga nada
+--    (la app pide los archivos con su apikey; las URLs publicas directas no sirven)
 insert into storage.buckets (id, name, public)
-values ('patches', 'patches', true)
-on conflict (id) do nothing;
+values ('patches', 'patches', false)
+on conflict (id) do update set public = false;
 
 drop policy if exists "patches lectura publica" on storage.objects;
-create policy "patches lectura publica"
+drop policy if exists "patches lectura anon" on storage.objects;
+create policy "patches lectura anon"
   on storage.objects for select
+  to anon
   using (bucket_id = 'patches');
 
 -- Escritura solo con service_role (tu script de subida / panel admin).

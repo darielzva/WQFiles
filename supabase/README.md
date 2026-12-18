@@ -8,7 +8,8 @@ La app trae parches precargados y además se sincroniza con Supabase:
   `.dm` o `.3105` en esa carpeta (si cambias el contenido, sube la clave
   `DMDefaultPatchesSeededV1` a `V2` en `WQPatch3105.m`).
 - **Desde Supabase:** la app lee el catálogo `patches` y descarga los archivos
-  del bucket público `patches`. `status`: `active` (usable),
+  del bucket **privado** `patches` usando su anon key (sin ella no hay descarga;
+  la anon key solo permite leer — la `service_role` nunca va en la app). `status`: `active` (usable),
   `maintenance` (visible pero no activable), `hidden`/borrado (se elimina del
   teléfono). `app_config.maintenance = true` muestra la pantalla de
   mantenimiento que bloquea la app.
