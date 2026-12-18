@@ -254,6 +254,8 @@ static void DMGateShow(DMGateState state, NSString *message);
 static void DMGateDismiss(void);
 static void DMGateValidateKey(NSString *key, void (^done)(NSString * _Nullable status, NSString * _Nullable mode, NSString * _Nullable expires));
 
+static void DMGateEnterPanel(void);
+
 @interface DMGateViewController : UIViewController <UITextFieldDelegate> {
     UIScrollView *_scroll;
     AVPlayerLayer *_bgLayer;
