@@ -1,4 +1,5 @@
 #import "DMGate.h"
+#import "DMControlPanel.h"
 #import "DMStyle.h"
 #import <AVFoundation/AVFoundation.h>
 
@@ -560,12 +561,14 @@ static UIImage *DMGradientImage(NSArray<UIColor *> *colors) {
     [fRow addArrangedSubview:eyeBtn];
     [cardStack addArrangedSubview:fieldBox];
 
-    UIButtonConfiguration *cfg = [UIButtonConfiguration filledButtonConfiguration];
-    cfg.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
     UIImage *grad = DMGradientImage(@[DMRedAccentBright(), DMRedAccent(), DMRedDeep()]);
-    cfg.contentInsets = NSDirectionalEdgeInsetsMake(16, 20, 16, 20);
-    UIButton *btn = [UIButton buttonWithConfiguration:cfg primaryAction:nil];
+    UIButton *btn = [UIButton buttonWithType:UIButtonTypeCustom];
     [btn setBackgroundImage:grad forState:UIControlStateNormal];
+    [btn setBackgroundImage:grad forState:UIControlStateDisabled];
+    btn.layer.cornerRadius = 28;
+    btn.clipsToBounds = YES;
+    [btn.heightAnchor constraintEqualToConstant:56].active = YES;
+    [btn setTitleColor:[UIColor.blackColor colorWithAlphaComponent:0.88] forState:UIControlStateNormal];
     [btn setTitle:@"ENTRAR" forState:UIControlStateNormal];
     btn.titleLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightHeavy];
     [btn addTarget:self action:@selector(loginTapped) forControlEvents:UIControlEventTouchUpInside];
@@ -707,6 +710,7 @@ static UIImage *DMGradientImage(NSArray<UIColor *> *colors) {
     UIView *sp = [UIView new];
     [row addArrangedSubview:sp];
     [row addArrangedSubview:chev];
+    row.userInteractionEnabled = NO;
     [b addSubview:row];
     [NSLayoutConstraint activateConstraints:@[
         [row.topAnchor constraintEqualToAnchor:b.topAnchor constant:14],
@@ -972,6 +976,14 @@ static UIImage *DMGradientImage(NSArray<UIColor *> *colors) {
                 [self shakeField];
                 return;
             }
+            if ([status isEqualToString:@"notfound"]) {
+                [d removeObjectForKey:@"DMGateKey"];
+                self.gateMessage = @"Clave no encontrada";
+                self.gateState = DMGateStateLogin;
+                [self rebuild];
+                [self shakeField];
+                return;
+            }
             [d setObject:key forKey:@"DMGateKey"];
             [d setObject:status forKey:@"DMGateStatus"];
             [d setObject:mode ?: @"both" forKey:@"DMGateMode"];
@@ -983,7 +995,7 @@ static UIImage *DMGradientImage(NSArray<UIColor *> *colors) {
                 } else {
                     if (![d stringForKey:@"DMSelectedMode"].length && mode.length && ![mode isEqualToString:@"both"])
                         [d setObject:mode forKey:@"DMSelectedMode"];
-                    DMGateDismiss();
+                    DMGateEnterPanel();
                     [NSNotificationCenter.defaultCenter postNotificationName:kDMRemotePatchesChanged object:nil];
                 }
             } else if ([status isEqualToString:@"revoked"]) {
@@ -1002,7 +1014,7 @@ static UIImage *DMGradientImage(NSArray<UIColor *> *colors) {
 
 - (void)modeTapped:(UIButton *)sender {
     [NSUserDefaults.standardUserDefaults setObject:(sender.tag == 1 ? @"max" : @"normal") forKey:@"DMSelectedMode"];
-    DMGateDismiss();
+    DMGateEnterPanel();
     [NSNotificationCenter.defaultCenter postNotificationName:kDMRemotePatchesChanged object:nil];
 }
 
@@ -1019,6 +1031,14 @@ static UIImage *DMGradientImage(NSArray<UIColor *> *colors) {
             NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
             if (expires.length) [d setObject:expires forKey:@"DMGateExpires"];
             if (!status) return;
+            if ([status isEqualToString:@"notfound"]) {
+                [d removeObjectForKey:@"DMGateKey"];
+                [d removeObjectForKey:@"DMGateStatus"];
+                self.gateMessage = @"Clave no encontrada";
+                self.gateState = DMGateStateLogin;
+                [self rebuild];
+                return;
+            }
             [d setObject:status forKey:@"DMGateStatus"];
             [d setObject:mode ?: @"both" forKey:@"DMGateMode"];
             if ([status isEqualToString:@"active"]) {
@@ -1027,7 +1047,7 @@ static UIImage *DMGradientImage(NSArray<UIColor *> *colors) {
                 } else {
                     if (![d stringForKey:@"DMSelectedMode"].length && mode.length && ![mode isEqualToString:@"both"])
                         [d setObject:mode forKey:@"DMSelectedMode"];
-                    DMGateDismiss();
+                    DMGateEnterPanel();
                     [NSNotificationCenter.defaultCenter postNotificationName:kDMRemotePatchesChanged object:nil];
                 }
             } else if ([status isEqualToString:@"revoked"]) {
@@ -1073,12 +1093,60 @@ static void DMGateShow(DMGateState state, NSString *message) {
     } @catch (NSException *e) { (void)e; gDMGateWindow = nil; }
 }
 
+// Como DMPostJSON pero tambien reporta el codigo HTTP (para distinguir
+// "key no encontrada" (200 sin filas) de "sin red" (sin respuesta)).
+static void DMPostJSON2(NSString *pathAndQuery, NSDictionary *body, void (^done)(id json, NSInteger httpStatus)) {
+    NSMutableURLRequest *request = DMSupabaseRequest(pathAndQuery);
+    request.HTTPMethod = @"POST";
+    request.HTTPBody = [NSJSONSerialization dataWithJSONObject:body ?: @{} options:0 error:nil];
+    [request setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+    NSURLSessionDataTask *task = [NSURLSession.sharedSession dataTaskWithRequest:request
+        completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        NSInteger status = [response isKindOfClass:[NSHTTPURLResponse class]] ? ((NSHTTPURLResponse *)response).statusCode : 0;
+        id json = nil;
+        if (!error && (status == 200 || status == 201) && data.length > 0)
+            json = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+        done(json, status);
+    }];
+    [task resume];
+}
+
 static void DMGateValidateKey(NSString *key, void (^done)(NSString * _Nullable status, NSString * _Nullable mode, NSString * _Nullable expires)) {
     key = [[key stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] uppercaseString];
-    DMPostJSON(@"/rest/v1/rpc/validate_access_key", @{ @"k": key }, ^(id json) {
+    DMPostJSON2(@"/rest/v1/rpc/validate_access_key", @{ @"k": key }, ^(id json, NSInteger http) {
         NSDictionary *row = [json isKindOfClass:[NSArray class]] ? ((NSArray *)json).firstObject : ([json isKindOfClass:[NSDictionary class]] ? (NSDictionary *)json : nil);
+        if (!row && http == 200) { done(@"notfound", nil, nil); return; }
+        if (!row) { done(nil, nil, nil); return; }
         done(DMStr(row[@"status"]), DMStr(row[@"mode"]), DMStr(row[@"expires_at"]));
     });
+}
+
+static void DMGateEnterPanel(void) {
+    @try {
+        UIWindow *mainWin = nil;
+        for (UIScene *candidate in UIApplication.sharedApplication.connectedScenes) {
+            if (![candidate isKindOfClass:[UIWindowScene class]]) continue;
+            for (UIWindow *w in ((UIWindowScene *)candidate).windows) {
+                if (w != gDMGateWindow && w.rootViewController) { mainWin = w; break; }
+            }
+            if (mainWin) break;
+        }
+        if (mainWin) {
+            BOOL yaEsPanel = NO;
+            if ([mainWin.rootViewController isKindOfClass:[UINavigationController class]]) {
+                for (UIViewController *vc in ((UINavigationController *)mainWin.rootViewController).viewControllers) {
+                    if ([vc isKindOfClass:[WQPatchesViewController class]]) yaEsPanel = YES;
+                }
+            }
+            if (!yaEsPanel) {
+                WQPatchesViewController *panel = [WQPatchesViewController new];
+                NSString *sel = [NSUserDefaults.standardUserDefaults stringForKey:@"DMSelectedMode"];
+                panel.title = [sel isEqualToString:@"max"] ? @"FREE FIRE MAX" : @"FREE FIRE TH";
+                mainWin.rootViewController = [[UINavigationController alloc] initWithRootViewController:panel];
+            }
+        }
+    } @catch (NSException *e) { (void)e; }
+    DMGateDismiss();
 }
 
 void DMGateBootstrap(void) {
@@ -1089,10 +1157,20 @@ void DMGateBootstrap(void) {
         DMGateShow(DMGateStateLogin, nil);
         return;
     }
+    // Con sesion cacheada valida entramos directo al panel (sin flash de la pantalla original);
+    // la revalidacion de abajo bloquea si la key fue revocada/congelada/borrada.
+    if ([[d stringForKey:@"DMGateStatus"] isEqualToString:@"active"] && [d stringForKey:@"DMSelectedMode"].length)
+        DMGateEnterPanel();
     DMGateValidateKey(key, ^(NSString *status, NSString *mode, NSString *expires) {
         if (expires.length) [d setObject:expires forKey:@"DMGateExpires"];
         dispatch_async(dispatch_get_main_queue(), ^{
             if (!status) return; // sin red: seguir offline con lo cacheado
+            if ([status isEqualToString:@"notfound"]) {
+                [d removeObjectForKey:@"DMGateKey"];
+                [d removeObjectForKey:@"DMGateStatus"];
+                DMGateShow(DMGateStateLogin, @"Clave no encontrada");
+                return;
+            }
             [d setObject:status forKey:@"DMGateStatus"];
             [d setObject:mode ?: @"both" forKey:@"DMGateMode"];
             if ([status isEqualToString:@"revoked"]) DMGateShow(DMGateStateRevoked, nil);
