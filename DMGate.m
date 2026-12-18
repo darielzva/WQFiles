@@ -89,21 +89,6 @@ void DMFetchJSON(NSString *pathAndQuery, void (^done)(id json)) {
 }
 
 // POST JSON a Supabase; `done` recibe el JSON (o nil), en hilo de fondo como DMFetchJSON.
-static void DMPostJSON(NSString *pathAndQuery, NSDictionary *body, void (^done)(id json)) {
-    NSMutableURLRequest *request = DMSupabaseRequest(pathAndQuery);
-    request.HTTPMethod = @"POST";
-    request.HTTPBody = [NSJSONSerialization dataWithJSONObject:body ?: @{} options:0 error:nil];
-    [request setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
-    NSURLSessionDataTask *task = [NSURLSession.sharedSession dataTaskWithRequest:request
-        completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
-        NSInteger status = [response isKindOfClass:[NSHTTPURLResponse class]] ? ((NSHTTPURLResponse *)response).statusCode : 0;
-        id json = nil;
-        if (!error && (status == 200 || status == 201) && data.length > 0)
-            json = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
-        done(json);
-    }];
-    [task resume];
-}
 
 
 @interface DMMaintenanceViewController : UIViewController
