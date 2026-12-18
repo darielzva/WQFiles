@@ -225,13 +225,16 @@ void DMSetMaintenance(BOOL on, NSString *message) {
             break;
         }
     }
-    UIWindow *window = scene ? [[UIWindow alloc] initWithWindowScene:scene] : [[UIWindow alloc] init];
-    window.windowLevel = UIWindowLevelAlert + 100;
-    DMMaintenanceViewController *vc = [DMMaintenanceViewController new];
-    vc.message = text;
-    window.rootViewController = vc;
-    [window makeKeyAndVisible];
-    gDMMaintenanceWindow = window;
+    if (!scene) return; // aun sin escena activa: se reintenta en el proximo DidBecomeActive (cache ya guardada)
+    @try {
+        UIWindow *window = [[UIWindow alloc] initWithWindowScene:scene];
+        window.windowLevel = UIWindowLevelAlert + 100;
+        DMMaintenanceViewController *vc = [DMMaintenanceViewController new];
+        vc.message = text;
+        window.rootViewController = vc;
+        [window makeKeyAndVisible];
+        gDMMaintenanceWindow = window;
+    } @catch (NSException *e) { (void)e; }
 }
 
 #pragma mark Sincronización
@@ -407,6 +410,7 @@ static UIImage *DMGradientImage(NSArray<UIColor *> *colors) {
 }
 
 - (void)rebuild {
+    if (!_scroll) return; // vista aun no cargada: viewDidLoad lo llamara con _scroll listo
     for (UIView *v in _scroll.subviews) [v removeFromSuperview];
     _loginButton = nil;
     _errorLabel = nil;
@@ -1054,16 +1058,19 @@ static void DMGateShow(DMGateState state, NSString *message) {
             break;
         }
     }
-    if (!gDMGateWindow) {
-        gDMGateWindow = scene ? [[UIWindow alloc] initWithWindowScene:scene] : [[UIWindow alloc] init];
-        gDMGateWindow.windowLevel = UIWindowLevelAlert + 90; // debajo del mantenimiento (+100)
-        gDMGateWindow.rootViewController = [DMGateViewController new];
-    }
-    DMGateViewController *vc = (DMGateViewController *)gDMGateWindow.rootViewController;
-    vc.gateState = state;
-    vc.gateMessage = message;
-    [vc rebuild];
-    [gDMGateWindow makeKeyAndVisible];
+    if (!scene) return; // sin escena activa aun: se reintenta en el proximo DidBecomeActive
+    @try {
+        if (!gDMGateWindow) {
+            gDMGateWindow = [[UIWindow alloc] initWithWindowScene:scene];
+            gDMGateWindow.windowLevel = UIWindowLevelAlert + 90; // debajo del mantenimiento (+100)
+            gDMGateWindow.rootViewController = [DMGateViewController new];
+        }
+        DMGateViewController *vc = (DMGateViewController *)gDMGateWindow.rootViewController;
+        vc.gateState = state;
+        vc.gateMessage = message;
+        if (vc.isViewLoaded) [vc rebuild]; // si aun no cargo, viewDidLoad reconstruye con este estado
+        [gDMGateWindow makeKeyAndVisible];
+    } @catch (NSException *e) { (void)e; gDMGateWindow = nil; }
 }
 
 static void DMGateValidateKey(NSString *key, void (^done)(NSString * _Nullable status, NSString * _Nullable mode, NSString * _Nullable expires)) {

@@ -2591,7 +2591,6 @@ BOOL DMPatchMatchesSelectedMode(WQPatchItem *item) {
 
 @implementation DMRemoteBootstrap
 + (void)load {
-    DMApplyCachedMaintenance();
     [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification
                                                     object:nil
                                                      queue:NSOperationQueue.mainQueue
