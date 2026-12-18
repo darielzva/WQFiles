@@ -39,6 +39,11 @@ drop policy if exists "patches lectura publica" on public.patches;
 create policy "patches lectura publica"
   on public.patches for select using (true);
 
+-- 3b) Permisos de tabla (sin esto: "permission denied" 403 aunque RLS deje pasar)
+grant usage on schema public to anon, authenticated, service_role;
+grant select on public.app_config, public.patches to anon, authenticated;
+grant select, insert, update, delete on public.app_config, public.patches to service_role;
+
 -- 4) Bucket PRIVADO de archivos de parches: sin la anon key no se descarga nada
 --    (la app pide los archivos con su apikey; las URLs publicas directas no sirven)
 insert into storage.buckets (id, name, public)
