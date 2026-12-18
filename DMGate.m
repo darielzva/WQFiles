@@ -22,7 +22,7 @@ BOOL DMRemoteConfigured(void) {
     return u.length > 0 && k.length > 0 && ![u containsString:@"TU-PROYECTO"] && ![k containsString:@"TU_ANON"];
 }
 
-static NSString *DMStr(id value) {
+NSString *DMStr(id value) {
     return [value isKindOfClass:[NSString class]] ? value : nil;
 }
 

@@ -15,6 +15,13 @@ NSString *WQPatchExportBaseName(NSString * _Nullable name, NSString *fallback);
 @end
 
 // Copias locales de los helpers de estilo (tambien existen en WQPatch3105.m para sus pantallas)
+static BOOL WQUseGlassStyle(void) {
+    if (@available(iOS 26.0, *)) {
+        return wq_prism_enabled();
+    }
+    return NO;
+}
+
 static void WQApplyScreenBackground(UITableViewController *vc) {
     if (WQUseGlassStyle()) {
         wq_prism_install_background(vc);

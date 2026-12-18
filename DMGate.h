@@ -17,6 +17,7 @@ NSString *DMSupabaseAnon(void);
 NSMutableURLRequest *DMSupabaseRequest(NSString *pathAndQuery);
 void DMFetchJSON(NSString *pathAndQuery, void (^done)(id _Nullable json));
 BOOL DMRemoteConfigured(void);
+NSString * _Nullable DMStr(id _Nullable value);
 NSDictionary *DMRemoteLoadState(void);
 void DMRemoteSaveState(NSDictionary *state);
 void DMCacheMaintenance(BOOL on, NSString * _Nullable message);
