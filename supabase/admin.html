@@ -139,7 +139,7 @@ function render(){
   if (!patches.length){ $('listWrap').innerHTML = '<span class="muted">No hay parches todavía. Sube el primero arriba 👆</span>'; return; }
   $('listWrap').innerHTML = '<table><thead><tr><th>Nombre</th><th>ID</th><th>Archivo</th><th>v</th><th>Modo</th><th>Estado</th><th>Orden</th><th>Acciones</th></tr></thead><tbody>' +
     patches.map(p => '<tr data-id="' + p.id + '">' +
-      '<td><b>' + esc(p.name || p.id) + '</b></td>' +
+      '<td><b>' + esc(p.name || p.id) + '</b><br><span class="muted">' + esc(p.file_path) + '</span></td>' +
       '<td class="muted">' + esc(p.id) + '</td>' +
       '<td class="muted">' + esc(p.file_path) + ' (' + esc(p.file_ext) + ')</td>' +
       '<td>v' + p.version + '</td>' +
@@ -148,6 +148,7 @@ function render(){
       '<td>' + (p.sort_order ?? 0) + '</td>' +
       '<td style="white-space:nowrap">' +
         '<select class="stSel">' + ['active','maintenance','hidden'].map(s => '<option ' + (s===p.status?'selected':'') + '>' + s + '</option>').join('') + '</select> ' +
+        '<button class="ghost actRename" title="Renombrar">✏️</button> ' +
         '<button class="ghost actMsg" title="Mensaje de mantenimiento">✉️</button> ' +
         '<button class="ghost actReplace" title="Reemplazar archivo (sube versión)">🔄</button> ' +
         '<button class="danger actDel">🗑</button>' +
@@ -165,13 +166,22 @@ function render(){
       inp.onchange = async () => { if (inp.files[0]) await replaceFile(p, inp.files[0]); };
       inp.click();
     };
+    tr.querySelector('.actRename').onclick = async () => {
+      const nuevo = prompt('Nombre visible del parche:', p.name || '');
+      if (nuevo === null) return;
+      await patchRow(id, { name: nuevo.trim() });
+    };
     tr.querySelector('.actDel').onclick = async () => {
       if (!confirm('¿Borrar «' + (p.name || id) + '» de Supabase?\nSe borra la fila y el archivo del bucket.')) return;
       try{
+        await api('/rest/v1/patches?id=eq.' + encodeURIComponent(id), { method: 'DELETE', headers: hdr() });
+        log('Fila borrada: ' + id);
+      }catch(e){ log('Error al borrar la fila: ' + e.message); return; }
+      try{
         await api('/storage/v1/object/patches/' + encodeURIComponent(p.file_path), { method: 'DELETE', headers: hdr() });
-      }catch(e){ log('Aviso al borrar archivo: ' + e.message); }
-      await api('/rest/v1/patches?id=eq.' + encodeURIComponent(id), { method: 'DELETE', headers: hdr() });
-      log('Borrado: ' + id); await loadAll();
+        log('Archivo borrado del bucket: ' + p.file_path);
+      }catch(e){ log('Aviso: no se borró el archivo del bucket (' + p.file_path + '): ' + e.message); }
+      await loadAll();
     };
   });
 }
