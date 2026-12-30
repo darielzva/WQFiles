@@ -974,11 +974,22 @@ static int wq_open(NSString *path, int flags, mode_t mode);
 static int wq_open_directory_flags(NSString *path, int flags);
 
 // Copies everything from fd `in` to fd `out` in chunks; fsyncs `out`.
+static WQCopyProgress gWQCopyProgressHandler;
+
+void wq_set_copy_progress_handler(WQCopyProgress handler)
+{
+    gWQCopyProgressHandler = [handler copy];
+}
+
 static BOOL wq_stream(int in, int out, NSString **errorText)
 {
     static const size_t kChunk = 1 << 20;
     uint8_t *buf = malloc(kChunk);
     if (!buf) { if (errorText) *errorText = WQLocalized(@"Out of memory"); return NO; }
+    uint64_t streamTotal = 0, streamDone = 0;
+    struct stat streamStat;
+    if (fstat(in, &streamStat) == 0 && S_ISREG(streamStat.st_mode))
+        streamTotal = (uint64_t)streamStat.st_size;
     BOOL ok = YES;
     for (;;) {
         ssize_t n = read(in, buf, kChunk);
@@ -992,6 +1003,8 @@ static BOOL wq_stream(int in, int out, NSString **errorText)
             done += w;
         }
         if (!ok) break;
+        streamDone += (uint64_t)n;
+        if (gWQCopyProgressHandler) gWQCopyProgressHandler(streamDone, streamTotal);
     }
     free(buf);
     if (ok && fsync(out) != 0) { ok = NO; if (errorText) *errorText = wq_errno(errno); }

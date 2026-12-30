@@ -120,5 +120,8 @@ NS_ASSUME_NONNULL_BEGIN
 @end
 
 FOUNDATION_EXPORT void wq_import_patch3105_url(UIViewController * _Nullable host, NSURL *url);
+// DMFILES: abre el creador de parches con este archivo ya elegido
+// (bundle ID y ruta relativa prellenados cuando se pueden deducir).
+FOUNDATION_EXPORT void wq_present_create_patch_from_file(UIViewController *host, NSString *filePath, BOOL asDM);
 
 NS_ASSUME_NONNULL_END

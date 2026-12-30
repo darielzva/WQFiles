@@ -42,6 +42,10 @@ NSString *_Nullable wq_app_group(void);
 // Asks for a sandbox extension covering path (once per path). Returns YES
 // when one is held for it.
 BOOL wq_grant(NSString *path);
+// Progreso por bytes de las copias (wq_stream): lo registra la UI con
+// wq_set_copy_progress_handler durante la operacion y lo limpia al final.
+typedef void (^WQCopyProgress)(uint64_t doneBytes, uint64_t totalBytes);
+void wq_set_copy_progress_handler(WQCopyProgress handler);
 // Cierra ya la ventana de escritura de bundles (p. ej. antes de abrir
 // el selector de documentos del sistema, que no carga con ella abierta).
 void wq_close_bundle_window(void);

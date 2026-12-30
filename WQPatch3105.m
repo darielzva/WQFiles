@@ -1994,6 +1994,46 @@ static void WQStyleCardContainer(UIView *card, CGFloat radius) {
     }
 }
 
+// DMFILES: crear un parche (.3105/.dm) desde un archivo ya elegido,
+// p. ej. uno dentro de la data interna de una app. El bundle ID y la
+// ruta relativa se deducen del contenedor de datos o del bundle.
+void wq_present_create_patch_from_file(UIViewController *host, NSString *filePath, BOOL asDM)
+{
+    if (!host || !filePath.length) return;
+    WQCreatePatchViewController *creator = [[WQCreatePatchViewController alloc] init];
+    creator.createAsDM = asDM;
+    creator.selectedFileURL = [NSURL fileURLWithPath:filePath];
+    NSString *bundleID = nil;
+    NSString *relativePath = filePath.lastPathComponent;
+    NSString *marker = @"/Containers/Data/Application/";
+    NSRange r = [filePath rangeOfString:marker];
+    if (r.location != NSNotFound) {
+        NSString *rest = [filePath substringFromIndex:r.location + r.length];
+        NSArray<NSString *> *comps = rest.pathComponents;
+        if (comps.count > 1) {
+            NSString *container = [[filePath substringToIndex:r.location + r.length]
+                stringByAppendingPathComponent:comps[0]];
+            bundleID = wq_container_label(container);
+            relativePath = [NSString pathWithComponents:
+                [comps subarrayWithRange:NSMakeRange(1, comps.count - 1)]];
+        }
+    } else {
+        NSArray<NSString *> *comps = filePath.pathComponents;
+        for (NSUInteger i = 0; i + 1 < comps.count; i++) {
+            if ([comps[i] hasSuffix:@".app"]) {
+                relativePath = [NSString pathWithComponents:
+                    [comps subarrayWithRange:NSMakeRange(i + 1, comps.count - i - 1)]];
+                break;
+            }
+        }
+    }
+    [creator loadViewIfNeeded];
+    if (bundleID.length && creator.bundleField) creator.bundleField.text = bundleID;
+    if (relativePath.length && creator.relPathField) creator.relPathField.text = relativePath;
+    UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:creator];
+    [host presentViewController:nav animated:YES completion:nil];
+}
+
 #pragma mark - Editar parche (pantalla completa, estilo DMFILES)
 
 // La pantalla de editar un parche .3105 con el mismo aspecto que el
