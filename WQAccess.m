@@ -1567,6 +1567,14 @@ static void wq_prepare_bundle_write(NSString *path)
     });
 }
 
+void wq_close_bundle_window(void)
+{
+    if (!gWQBundleWindowOpen) return;
+    ++gWQBundleWindowGen;
+    if (terminus_bundle_window(0) == 1 || !terminus_bundle_window_is_open())
+        gWQBundleWindowOpen = NO;
+}
+
 static BOOL wq_write_checked(NSString *path, NSData *data, NSDictionary *expected,
                              NSDictionary **savedVersion, BOOL verify, NSString **errorText)
 {

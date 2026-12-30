@@ -4183,6 +4183,10 @@ static NSString *wq_sqlite_set_key(NSString *path)
 
 - (void)importFile
 {
+    // DMFILES: con la ventana de bundles abierta el selector del sistema
+    // no carga (los bundles se ven bajo otra ruta). Se cierra antes;
+    // la escritura al importar la reabre donde haga falta.
+    wq_close_bundle_window();
     UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc]
         initForOpeningContentTypes:@[UTTypeItem] asCopy:YES];
     picker.allowsMultipleSelection = YES;
@@ -4193,6 +4197,7 @@ static NSString *wq_sqlite_set_key(NSString *path)
 
 - (void)importFolder
 {
+    wq_close_bundle_window();
     // Folders can't be handed over as a copy; the picker grants temporary
     // access to the folder itself, which is copied with everything inside.
     UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc]
@@ -8249,6 +8254,7 @@ static void wq_setup_hotdog_carrier(UIViewController *host, UIView *source, void
         if (!h) return;
         WQHotdogCarrierPicker *delegate = [WQHotdogCarrierPicker new];
         gHotdogCarrierPicker = delegate;
+        wq_close_bundle_window();
         UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc]
             initForOpeningContentTypes:@[UTTypeFolder] asCopy:NO];
         picker.delegate = delegate;
