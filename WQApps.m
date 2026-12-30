@@ -2118,9 +2118,14 @@ static void WQAppScanWatch(WQScanCancellation *cancellation, NSUInteger lastSeri
         }
         [actions addObject:[UIAction actionWithTitle:WQLocalizedNullable(@"Copy Container Path") image:[UIImage systemImageNamed:@"doc.on.doc"] identifier:nil
                                               handler:^(UIAction *__unused a) { UIPasteboard.generalPasteboard.string = app.container; }]];
-        if (app.hasAccess) {
+        if (app.container.length) {
+            // DMFILES: siempre ofrecer la data interna de la app (no solo
+            // cuando el escaneo obtuvo acceso). Al tocarla se reintenta el
+            // grant del contenedor — en iOS 27 esto dispara Terminus una
+            // vez y deja leer/escribir adentro como en Filza.
             [actions addObject:[UIAction actionWithTitle:WQLocalizedNullable(@"Open Data Folder") image:[UIImage systemImageNamed:@"folder"] identifier:nil
                                                   handler:^(UIAction *__unused a) {
+                wq_grant(app.container);
                 [weakSelf.navigationController pushViewController:[[WQDirViewController alloc] initWithPath:app.container title:app.name]
                                                          animated:YES];
             }]];
