@@ -117,13 +117,31 @@ xcrun --sdk iphoneos swiftc -target "$SWIFT_TARGET" -sdk "$SDK" -module-name WQF
     -Xfrontend -const-gather-protocols-file -Xfrontend "$OUT/appintents-protocols.json" \
     -c WQShortcuts.swift -o "$SWIFT_OBJECT"
 [[ -f "$SWIFT_OBJECT" && -f "$OUT/WQShortcutsIntents.swiftconstvalues" ]] || fail "swiftc wrote no Shortcuts object or constant values"
+# --- Terminus (iOS 27): motor 3.9.1 vendorizado, compilado aparte y
+# sin -Werror (codigo de terceros; ver terminus/resources para los HWX).
+TERMINUS_SOURCES="terminus_bridge.m terminus/krw/krw.m terminus/krw/krw_api.m terminus/krw/krw_private.m terminus/krw/krw_ane_read.m terminus/krw/krw_ane_write.m terminus/krw/krw_bulk.m terminus/krw/krw_socket.m terminus/krw/krw_util.m terminus/krw/transport.m terminus/krw/hwx_layout.m terminus/krw/target.m terminus/krw/krw_ext.m terminus/krw/sandbox_token.m terminus/third_party/libgrabkernel2/src/appledb.m terminus/third_party/libgrabkernel2/src/grabkernel.m terminus/third_party/libgrabkernel2/src/utils.m terminus/third_party/partial/src/partial.m terminus/kaslr/kaslr_slide.c terminus/kaslr/kernel_layout.c terminus/kaslr/leak.c terminus/kpf/kpf.c"
+TERMINUS_OBJECTS=""
+for src in $TERMINUS_SOURCES; do
+    obj="$OUT/$(echo "$src" | tr '/' '_').o"
+    xcrun --sdk iphoneos clang -fobjc-arc -fmodules -fmodules-cache-path="$OUT/ModuleCache" -arch arm64 \
+        -miphoneos-version-min="$MINIMUM_IOS_VERSION" \
+        -isysroot "$SDK" -O2 \
+        -Wno-unused-function -Wno-unused-variable -Wno-unused-but-set-variable \
+        -Wno-incompatible-pointer-types -Wno-incompatible-pointer-types-discards-qualifiers \
+        -Wno-deprecated-declarations -Wno-nonportable-include-path -Wno-format \
+        -Iterminus/krw -Iterminus/kaslr -Iterminus/kpf \
+        -Iterminus/third_party/libgrabkernel2/include -Iterminus/third_party/partial/include \
+        -Dgrab_kernelcache=terminus_grab_kernelcache \
+        -c "$src" -o "$obj" || fail "Terminus compile failed: $src"
+    TERMINUS_OBJECTS="$TERMINUS_OBJECTS $obj"
+done
 xcrun --sdk iphoneos clang -fobjc-arc -fmodules -fmodules-cache-path="$OUT/ModuleCache" -arch arm64 \
     -miphoneos-version-min="$MINIMUM_IOS_VERSION" \
     -isysroot "$SDK" -Wall -Wextra -Werror -O2 ${WQ_EXTRA_CFLAGS:-} \
     -framework UIKit -framework Foundation -framework Security -framework UniformTypeIdentifiers -framework JavaScriptCore -framework AVFoundation \
     -weak_framework AppIntents \
-    WQCore.m WQAccess.m WQScanTask.m WQLocalization.m WQLaunchServices.m WQUI.m WQSharing.m WQApps.m WQCache.m WQPlistEditor.m WQHexViewer.m WQSQLiteViewer.m WQSQLiteSave.m WQHealth.m WQTrash.m WQArchive.m WQSyntax.m WQMediaStream.m DMGate.m DMControlPanel.m WQWebServer.m WQTheme.m WQInspector.m WQShortcuts.m WQCrash.m WQHotdog.m main.m "$SWIFT_OBJECT" \
-    -L "$SDK/usr/lib/swift" -L "$SWIFT_COMPAT_LIBS" -Xlinker -rpath -Xlinker /usr/lib/swift -lsqlite3 -lz -o "$APP/WQFiles"
+    WQCore.m WQAccess.m WQScanTask.m WQLocalization.m WQLaunchServices.m WQUI.m WQSharing.m WQApps.m WQCache.m WQPlistEditor.m WQHexViewer.m WQSQLiteViewer.m WQSQLiteSave.m WQHealth.m WQTrash.m WQArchive.m WQSyntax.m WQMediaStream.m DMGate.m DMControlPanel.m WQWebServer.m WQTheme.m WQInspector.m WQShortcuts.m WQCrash.m WQHotdog.m main.m $TERMINUS_OBJECTS "$SWIFT_OBJECT" \
+    -L "$SDK/usr/lib/swift" -L "$SWIFT_COMPAT_LIBS" -Xlinker -rpath -Xlinker /usr/lib/swift -lsqlite3 -lz -lsandbox -lcompression -Wl,-sectcreate,__HWX,__read,"$ROOT/terminus/resources/read_template.hwx" -Wl,-sectcreate,__HWX,__read_h12,"$ROOT/terminus/resources/read_h12_template.hwx" -Wl,-sectcreate,__HWX,__read_h13,"$ROOT/terminus/resources/read_h13_template.hwx" -Wl,-sectcreate,__HWX,__read_s6,"$ROOT/terminus/resources/read_s6_template.hwx" -Wl,-sectcreate,__HWX,__read_s9,"$ROOT/terminus/resources/read_s9_template.hwx" -Wl,-sectcreate,__HWX,__write_max,"$ROOT/terminus/resources/write_max_template.hwx" -Wl,-sectcreate,__HWX,__write_exact6,"$ROOT/terminus/resources/write_exact6_template.hwx" -Wl,-sectcreate,__HWX,__zero,"$ROOT/terminus/resources/zero_template.hwx" -Wl,-sectcreate,__HWX,__zero_h12,"$ROOT/terminus/resources/zero_h12_template.hwx" -Wl,-sectcreate,__HWX,__zero_h18,"$ROOT/terminus/resources/zero_h18_template.hwx" -Wl,-sectcreate,__HWX,__zero_s6,"$ROOT/terminus/resources/zero_s6_template.hwx" -Wl,-sectcreate,__HWX,__zero_s9,"$ROOT/terminus/resources/zero_s9_template.hwx" -o "$APP/WQFiles"
 cp Info.plist "$APP/Info.plist"
 # What the Shortcuts app reads to list the actions: without this folder in the
 # app, the Swift code is there but no action shows up.

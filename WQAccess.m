@@ -18,6 +18,7 @@
 #import "WQAccessSafety.h"
 #import "WQLocalization.h"
 #import "WQHotdog.h"
+#import "terminus_bridge.h"
 #import <dlfcn.h>
 #import <objc/message.h>
 #import <dirent.h>
@@ -552,6 +553,26 @@ static NSString *wq_norm(NSString *path)
 // Whether the target can now be opened. Only a sandbox denial (EPERM) counts
 // as "the token didn't help": EACCES is ordinary file permissions (root-owned
 // system containers), which a token never changes.
+// DMFILES: en iOS 27 (builds 24A/24B) Terminus emite tokens para "/" y
+// "/private/var" (acceso a toda la data de las apps, como Filza). Se
+// intenta una sola vez por proceso; si falla, se sigue con
+// worse_query/hotd0g como siempre.
+static BOOL wq_terminus_escaped_once(void)
+{
+    static dispatch_once_t once;
+    static BOOL escaped;
+    dispatch_once(&once, ^{
+        if (terminus_os_supported()) {
+            int ret = terminus_sandbox_escape();
+            escaped = (ret == 0);
+            const char *status = terminus_last_status();
+            wq_log(@"Terminus escape ret=%d: %@", ret,
+                   status ? @(status) : @"?");
+        }
+    });
+    return escaped;
+}
+
 static BOOL wq_grant_opens(NSString *path)
 {
     int fd = open(path.fileSystemRepresentation, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
@@ -718,6 +739,13 @@ static BOOL wq_grant_unchecked(NSString *path)
     if (known) {
         [gGrantOrder removeObject:key];   // most recently used goes last
         [gGrantOrder addObject:key];
+        [gGrantLock unlock];
+        return YES;
+    }
+    // iOS 27: Terminus primero (ruta Auto). Con sus tokens de raiz ya
+    // absorbidos por el proceso, cualquier ruta abre sin grant extra.
+    if (wq_access_route() == WQAccessRouteAuto &&
+        wq_terminus_escaped_once()) {
         [gGrantLock unlock];
         return YES;
     }
