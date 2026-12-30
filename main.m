@@ -4314,7 +4314,8 @@ static NSString *wq_free_name_in(NSString *dir, NSString *name, NSMutableSet<NSS
     UIAlertController *hud = wq_alert_controller(title, @"Please wait…", UIAlertControllerStyleAlert);
     __weak typeof(self) weakSelf = self;
     [hud addAction:wq_alert_action(@"Stop", UIAlertActionStyleCancel, ^(UIAlertAction *__unused a) {
-        weakSelf->_taskCancelled = YES;
+        typeof(self) strongSelf = weakSelf;
+        if (strongSelf) strongSelf->_taskCancelled = YES;
     })];
     [self presentViewController:hud animated:YES completion:nil];
     UIProgressView *bar = [[UIProgressView alloc] initWithProgressViewStyle:UIProgressViewStyleDefault];

@@ -557,11 +557,41 @@ static NSString *wq_norm(NSString *path)
 // "/private/var" (acceso a toda la data de las apps, como Filza). Se
 // intenta una sola vez por proceso; si falla, se sigue con
 // worse_query/hotd0g como siempre.
+// DMFILES: resumen de rutas de acceso (una vez por proceso) para
+// diagnosticar por que no hay acceso en un equipo: modelo/build y
+// disponibilidad de Terminus (solo iOS 27), worse_query y hotd0g.
+static void wq_log_route_diagnostics(void)
+{
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        char build[64] = {0};
+        size_t len = sizeof build - 1;
+        BOOL haveBuild = sysctlbyname("kern.osversion", build, &len, NULL, 0) == 0;
+        char machine[64] = {0};
+        size_t mlen = sizeof machine - 1;
+        BOOL haveMachine = sysctlbyname("hw.machine", machine, &mlen, NULL, 0) == 0;
+        wq_log(@"routes: %@ iOS %@ build %@ | terminusOS=%d worse_query=%d worseOS=%d hotdog=%d (%@) route=%@",
+               haveMachine ? @(machine) : @"?",
+               NSProcessInfo.processInfo.operatingSystemVersionString ?: @"?",
+               haveBuild ? @(build) : @"?",
+               terminus_os_supported(), wq_worse_query_available(),
+               wq_worse_query_supported_os(), wq_hotdog_available(),
+               wq_hotdog_status() ?: @"?", wq_access_route_label(wq_access_route()));
+    });
+}
+
 static BOOL wq_terminus_escaped_once(void)
 {
     static dispatch_once_t once;
     static BOOL escaped;
     dispatch_once(&once, ^{
+        if (!terminus_os_supported()) {
+            char build[64] = {0};
+            size_t len = sizeof build - 1;
+            BOOL haveBuild = sysctlbyname("kern.osversion", build, &len, NULL, 0) == 0;
+            wq_log(@"Terminus: no soportado en este iOS (build %@); se usa worse_query/hotd0g",
+                   haveBuild ? @(build) : @"?");
+        }
         if (terminus_os_supported()) {
             int ret = terminus_sandbox_escape();
             escaped = (ret == 0);
@@ -713,6 +743,15 @@ BOOL wq_grant(NSString *path)
     int saved = errno;
     BOOL granted = wq_grant_unchecked(path);
     errno = saved;
+    if (!granted) {
+        static volatile int failuresShown;
+        if (failuresShown < 5) {
+            failuresShown++;
+            wq_log(@"grant failed: %@ errno=%d route=%@ worse_query=%d hotdog=%@",
+                   path, saved, wq_access_route_label(wq_access_route()),
+                   wq_worse_query_available(), wq_hotdog_status() ?: @"?");
+        }
+    }
     return granted;
 }
 
@@ -729,6 +768,7 @@ static void wq_grants_make_room(void)
 
 static BOOL wq_grant_unchecked(NSString *path)
 {
+    wq_log_route_diagnostics();
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         gGrants = [NSMutableDictionary new];
