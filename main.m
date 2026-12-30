@@ -2106,6 +2106,14 @@ static void wq_open_custom_inspector(UIViewController *host, NSString *path, UIV
     BOOL _selectingFiles;
     BOOL _importingFolder;
     NSMutableOrderedSet<NSString *> *_selectedFiles;
+    NSMutableDictionary<NSString *, UIColor *> *_highlighted;
+    UIAlertController *_progressHUD;
+    UIProgressView *_progressBar;
+    NSTimer *_progressTimer;
+    BOOL _taskCancelled;
+    BOOL _progressDeterminate;
+    NSArray<NSString *> *_flashCreated;
+    NSArray<NSString *> *_flashReplacedPaths;
     UIBarButtonItem *_fileSelectItem;
     UIBarButtonItem *_fileDoneItem;
     UIBarButtonItem *_fileAllItem;
@@ -2122,6 +2130,7 @@ static void wq_open_custom_inspector(UIViewController *host, NSString *path, UIV
         _baseTitle = self.title;
         _selectedBackups = [NSMutableSet new];
         _selectedFiles = [NSMutableOrderedSet new];
+        _highlighted = [NSMutableDictionary new];
         // The tab bar stays hidden while browsing (the selection toolbar needs the room).
         // Not on iPad: its tab bar sits at the top, and hiding it there leaves the
         // navigation bar on the previous screen (no back button, wrong title).
@@ -2884,6 +2893,8 @@ static void wq_dismiss_hud(UIAlertController *hud, void (^finish)(void))
         NSString *name = wq_free_name_in(folder, source.lastPathComponent, [NSMutableSet new]);
         if (!name) { *error = WQLocalized(@"No free name in this folder"); return NO; }
         NSString *destination = [folder stringByAppendingPathComponent:name];
+        self->_flashCreated = @[destination];
+        [self wq_setProgress:0.5 detail:source.lastPathComponent];
         return S_ISDIR(st.st_mode) ? wq_copy_tree_new(source, destination, nil, error)
                                   : wq_create_file_from(destination, source, error);
     }];
@@ -2901,17 +2912,26 @@ static void wq_dismiss_hud(UIAlertController *hud, void (^finish)(void))
     if (![self canMoveHere]) return;
     NSString *dest = _path;
     wq_set_move_paths(nil, nil, NO);
-    [self runIO:^BOOL(NSString **error) {
+    [self runBusy:WQLocalized(@"Moving…") failure:WQLocalizedNullable(@"Cannot move")
+             work:^BOOL(NSString **error, NSString **__unused note) {
+        [self wq_setProgress:0.25 detail:paths.firstObject.lastPathComponent];
         // Selecting a database together with its -wal no longer lets it move
         // with rows still in the -wal; see wq_move_batch.
         NSString *first = nil;
         NSUInteger failed = wq_move_batch(paths, identities, dest, &first);
+        if (!failed) {
+            NSMutableArray<NSString *> *moved = [NSMutableArray new];
+            for (NSString *p in paths)
+                [moved addObject:[dest stringByAppendingPathComponent:p.lastPathComponent]];
+            self->_flashCreated = moved;
+            [self wq_setProgress:1.0 detail:nil];
+        }
         if (failed && error) {
             *error = paths.count == 1 ? first
                 : WQLocalizedFormat(@"Items not moved: %lu of %lu.\n\n%@", (unsigned long)failed, (unsigned long)paths.count, first);
         }
         return failed == 0;
-    } failure:WQLocalizedNullable(@"Cannot move")];
+    }];
 }
 
 // Which SQLite set a selected file belongs to: its folder and base name.
@@ -3162,6 +3182,7 @@ static NSString *wq_sqlite_set_key(NSString *path)
 
 - (void)reload
 {
+    [_highlighted removeAllObjects];
     // Any other reload follows a change here (delete, move, save, extract) or
     // pull to refresh: sizes below this folder are measured again.
     [_sizeCancellation cancel];
@@ -3595,6 +3616,8 @@ static NSString *wq_sqlite_set_key(NSString *path)
         c.imageProperties.tintColor = UIColor.tertiaryLabelColor;
     }
     cell.contentConfiguration = c;
+    UIColor *highlightColor = _highlighted[item.path];
+    if (highlightColor) cell.backgroundColor = highlightColor;
     if (_selectingFiles) {
         cell.accessoryType = [_selectedFiles containsObject:item.path]
             ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryNone;
@@ -3968,6 +3991,7 @@ static NSString *wq_sqlite_set_key(NSString *path)
         if (name.length == 0 || [name containsString:@"/"]) return;
         NSString *path = [self->_path stringByAppendingPathComponent:name];
         [self runIO:^BOOL(NSString **error) { return wq_create_dir(path, error); } failure:WQLocalizedNullable(@"Cannot create folder")];
+        [self wq_flashPaths:@[path] replaced:NO];
     })];
     [self presentViewController:alert animated:YES completion:nil];
 }
@@ -3992,6 +4016,7 @@ static NSString *wq_sqlite_set_key(NSString *path)
     [alert addAction:wq_alert_action(@"Rename", UIAlertActionStyleDefault, ^(UIAlertAction *__unused a) {
         NSString *name = weakAlert.textFields.firstObject.text;
         [self runIO:^BOOL(NSString **error) { return wq_rename_expecting(item.path, name, item.identity, error); } failure:WQLocalizedNullable(@"Cannot rename")];
+        [self wq_flashPaths:@[[item.path.stringByDeletingLastPathComponent stringByAppendingPathComponent:name]] replaced:NO];
     })];
     [self presentViewController:alert animated:YES completion:nil];
 }
@@ -4226,19 +4251,104 @@ static NSString *wq_free_name_in(NSString *dir, NSString *name, NSMutableSet<NSS
 }
 
 // Shows a progress alert while work runs on the IO queue, then reports.
+// DMFILES: progreso tipo Filza para operaciones largas: barra real
+// con el archivo actual en el mensaje y boton Parar. El trabajo puede
+// reportar avance con wq_setProgress: y cancelar revisando
+// _taskCancelled entre archivos; al terminar se resaltan los destinos.
+- (void)wq_setProgress:(float)fraction detail:(NSString *)detailText
+{
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (detailText.length) self->_progressHUD.message = detailText;
+        if (fraction >= 0) {
+            self->_progressDeterminate = YES;
+            [self->_progressBar setProgress:MIN(1.0f, fraction) animated:YES];
+        }
+    });
+}
+
+- (void)wq_flashPaths:(NSArray<NSString *> *)paths replaced:(BOOL)replaced
+{
+    if (!paths.count) return;
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        typeof(self) self = weakSelf;
+        if (!self) return;
+        UIColor *color = replaced ? [UIColor.systemOrangeColor colorWithAlphaComponent:0.45]
+                                  : [UIColor.systemYellowColor colorWithAlphaComponent:0.45];
+        NSString *first = nil;
+        for (NSString *path in paths) {
+            struct stat st;
+            if (wq_stat(path, &st)) {
+                self->_highlighted[path] = color;
+                if (!first) first = path;
+            }
+        }
+        if (!first) return;
+        [self.tableView reloadData];
+        for (NSUInteger i = 0; i < self->_items.count; i++) {
+            if ([self->_items[i].path isEqualToString:first]) {
+                [self.tableView scrollToRowAtIndexPath:[NSIndexPath indexPathForRow:(NSInteger)i inSection:0]
+                                      atScrollPosition:UITableViewScrollPositionMiddle animated:YES];
+                break;
+            }
+        }
+    });
+}
+
+- (void)wq_progressTick
+{
+    if (_progressDeterminate || !_progressBar) return;
+    float value = _progressBar.progress + 0.08f;
+    if (value > 0.95f) value = 0.05f;
+    _progressBar.progress = value;
+}
+
 - (void)runBusy:(NSString *)title failure:(NSString *)failureTitle
            work:(BOOL (^)(NSString **error, NSString **note))work
 {
+    _taskCancelled = NO;
+    _progressDeterminate = NO;
+    _flashCreated = nil;
+    _flashReplacedPaths = nil;
     UIAlertController *hud = wq_alert_controller(title, @"Please wait…", UIAlertControllerStyleAlert);
+    __weak typeof(self) weakSelf = self;
+    [hud addAction:wq_alert_action(@"Stop", UIAlertActionStyleCancel, ^(UIAlertAction *__unused a) {
+        weakSelf->_taskCancelled = YES;
+    })];
     [self presentViewController:hud animated:YES completion:nil];
+    UIProgressView *bar = [[UIProgressView alloc] initWithProgressViewStyle:UIProgressViewStyleDefault];
+    bar.translatesAutoresizingMaskIntoConstraints = NO;
+    bar.progress = 0.05f;
+    [hud.view addSubview:bar];
+    [NSLayoutConstraint activateConstraints:@[
+        [bar.leadingAnchor constraintEqualToAnchor:hud.view.leadingAnchor constant:20],
+        [bar.trailingAnchor constraintEqualToAnchor:hud.view.trailingAnchor constant:-20],
+        [bar.topAnchor constraintEqualToAnchor:hud.view.topAnchor constant:96],
+        [bar.heightAnchor constraintEqualToConstant:6],
+    ]];
+    _progressHUD = hud;
+    _progressBar = bar;
+    _progressTimer = [NSTimer scheduledTimerWithTimeInterval:0.15 target:self
+                                              selector:@selector(wq_progressTick) userInfo:nil repeats:YES];
     dispatch_async(wq_io(), ^{
         NSString *error = nil, *note = nil;
         BOOL ok = work(&error, &note);
         dispatch_async(dispatch_get_main_queue(), ^{
+            [_progressTimer invalidate];
+            _progressTimer = nil;
+            NSArray<NSString *> *flashCreated = _flashCreated;
+            NSArray<NSString *> *flashReplaced = _flashReplacedPaths;
             void (^finish)(void) = ^{
+                _progressHUD = nil;
+                _progressBar = nil;
                 if (!ok) wq_alert(self, failureTitle, error ?: @"Unknown error");
                 else if (note) wq_alert(self, title, note);
                 [self reload];
+                if (ok) {
+                    if (flashCreated.count) [self wq_flashPaths:flashCreated replaced:NO];
+                    if (flashReplaced.count) [self wq_flashPaths:flashReplaced replaced:YES];
+                }
             };
             wq_dismiss_hud(hud, finish);
         });
@@ -4263,6 +4373,8 @@ static NSString *wq_free_name_in(NSString *dir, NSString *name, NSMutableSet<NSS
         NSString *name = wq_free_name_in(directory, source.lastPathComponent, claimed);
         if (!name) { *error = WQLocalized(@"No free name in this folder"); return NO; }
         NSString *destination = [directory stringByAppendingPathComponent:name];
+        self->_flashCreated = @[destination];
+        [self wq_setProgress:0.5 detail:source.lastPathComponent];
         return isDirectory ? wq_copy_tree_new(source, destination, nil, error)
                            : wq_create_file_from(destination, source, error);
     }];
@@ -4319,8 +4431,14 @@ static NSString *wq_free_name_in(NSString *dir, NSString *name, NSMutableSet<NSS
         // along: under their own names they would sit beside the database
         // that was already here, which then replays a foreign -wal.
         NSMutableDictionary<NSString *, NSString *> *movedSets = [NSMutableDictionary new];
+        NSMutableArray<NSString *> *createdPaths = [NSMutableArray new];
+        NSMutableArray<NSString *> *replacedPaths = [NSMutableArray new];
+        NSUInteger progressStep = 0;
         for (NSNumber *index in wq_sqlite_family_order(sources)) {
+            if (_taskCancelled) { *error = WQLocalized(@"Cancelled."); return NO; }
             NSString *source = sources[index.unsignedIntegerValue];
+            [self wq_setProgress:(float)progressStep / (float)sources.count detail:source.lastPathComponent];
+            ++progressStep;
             NSString *e = nil;
             NSString *existing = [dir stringByAppendingPathComponent:source.lastPathComponent];
             NSDictionary *expected = versions[source];
@@ -4339,15 +4457,16 @@ static NSString *wq_free_name_in(NSString *dir, NSString *name, NSMutableSet<NSS
                 } else {
                     [claimed addObject:name.lowercaseString];
                     ok = wq_create_file_from([dir stringByAppendingPathComponent:name], source, &e);
-                    if (ok) renamed++;
+                    if (ok) { renamed++; [createdPaths addObject:[dir stringByAppendingPathComponent:name]]; }
                 }
             } else if (expected && ![claimed containsObject:name.lowercaseString]) {
                 ok = wq_write_from_file_if_unchanged(existing, source, expected, &e);
                 [claimed addObject:name.lowercaseString];
-                if (ok) replaced++;
+                if (ok) { replaced++; [replacedPaths addObject:existing]; }
             } else {
                 name = wq_free_name_in(dir, source.lastPathComponent, claimed);
                 ok = name && wq_create_file_from([dir stringByAppendingPathComponent:name], source, &e);
+                if (ok) [createdPaths addObject:[dir stringByAppendingPathComponent:name]];
                 if (ok && ![name isEqualToString:source.lastPathComponent]) {
                     renamed++;
                     if ([source.lastPathComponent.lowercaseString isEqualToString:set]) movedSets[set] = name;
@@ -4367,6 +4486,9 @@ static NSString *wq_free_name_in(NSString *dir, NSString *name, NSMutableSet<NSS
                       (unsigned long)done, (unsigned long)sources.count, first);
             return NO;
         }
+        self->_flashCreated = createdPaths.count ? createdPaths : nil;
+        self->_flashReplacedPaths = replacedPaths.count ? replacedPaths : nil;
+        [self wq_setProgress:1.0 detail:nil];
         if (renamed) *note = WQLocalizedFormat(@"Imported %lu files. %lu had a name that was already taken and got a number added.",
                               (unsigned long)done, (unsigned long)renamed);
         return YES;
@@ -4379,7 +4501,12 @@ static NSString *wq_free_name_in(NSString *dir, NSString *name, NSMutableSet<NSS
     [self runBusy:WQLocalized(@"Importing") failure:WQLocalizedNullable(@"Import failed") work:^BOOL(NSString **error, NSString **note) {
         NSMutableSet<NSString *> *claimed = [NSMutableSet new];
         NSMutableArray<NSString *> *renamed = [NSMutableArray new];
+        NSMutableArray<NSString *> *createdPaths = [NSMutableArray new];
+        NSUInteger progressStep = 0;
         for (NSURL *url in urls) {
+            if (_taskCancelled) { *error = WQLocalized(@"Cancelled."); return NO; }
+            [self wq_setProgress:urls.count ? (float)progressStep / (float)urls.count : 0.5f detail:url.lastPathComponent];
+            ++progressStep;
             BOOL scoped = [url startAccessingSecurityScopedResource];
             NSString *name = wq_free_name_in(dir, url.lastPathComponent, claimed);
             __block BOOL ok = NO;
@@ -4401,8 +4528,11 @@ static NSString *wq_free_name_in(NSString *dir, NSString *name, NSMutableSet<NSS
             if (scoped) [url stopAccessingSecurityScopedResource];
             wq_log(@"import folder: %@ -> %@/%@: %@", url.path, dir, name, ok ? @"OK" : e);
             if (!ok) { *error = [NSString stringWithFormat:@"%@: %@", url.lastPathComponent, e ?: WQLocalized(@"failed")]; return NO; }
+            [createdPaths addObject:[dir stringByAppendingPathComponent:name]];
             if (![name isEqualToString:url.lastPathComponent]) [renamed addObject:name];
         }
+        self->_flashCreated = createdPaths.count ? createdPaths : nil;
+        [self wq_setProgress:1.0 detail:nil];
         if (renamed.count)
             *note = WQLocalizedFormat(@"A folder with the same name already existed, so the import is named %@.",
                      [renamed componentsJoinedByString:@", "]);
@@ -4424,11 +4554,13 @@ static NSString *wq_free_name_in(NSString *dir, NSString *name, NSMutableSet<NSS
         NSDictionary *confirmed = exists ? wq_file_version(dest) : nil;
         dispatch_async(dispatch_get_main_queue(), ^{
             if (!exists) {
-                [self runIO:^BOOL(NSString **error) {
+                [self runBusy:WQLocalized(@"Importing…") failure:WQLocalizedNullable(@"Import failed") work:^BOOL(NSString **error, NSString **__unused note) {
+                    self->_flashCreated = @[dest];
+                    [self wq_setProgress:0.5 detail:dest.lastPathComponent];
                     BOOL ok = wq_create_file_from(dest, source, error);
                     cleanup();
                     return ok;
-                } failure:WQLocalizedNullable(@"Import failed")];
+                }];
                 return;
             }
             if (!confirmed) {
@@ -4448,11 +4580,13 @@ static NSString *wq_free_name_in(NSString *dir, NSString *name, NSMutableSet<NSS
             UIAlertController *alert = wq_alert_controller(@"Replace existing file?", WQVerbatim(WQLocalizedFormat(@"%@ already exists. It is backed up before being replaced.", dest)), UIAlertControllerStyleAlert);
             [alert addAction:wq_alert_action(@"Cancel", UIAlertActionStyleCancel, ^(UIAlertAction *__unused a) { cleanup(); })];
             [alert addAction:wq_alert_action(@"Replace", UIAlertActionStyleDestructive, ^(UIAlertAction *__unused a) {
-                [self runIO:^BOOL(NSString **error) {
+                [self runBusy:WQLocalized(@"Importing…") failure:WQLocalizedNullable(@"Import failed") work:^BOOL(NSString **error, NSString **__unused note) {
+                    self->_flashReplacedPaths = @[dest];
+                    [self wq_setProgress:0.5 detail:dest.lastPathComponent];
                     BOOL ok = wq_write_from_file_if_unchanged(dest, source, confirmed, error);
                     cleanup();
                     return ok;
-                } failure:WQLocalizedNullable(@"Import failed")];
+                }];
             })];
             [self presentViewController:alert animated:YES completion:nil];
         });
