@@ -2135,15 +2135,6 @@ static void wq_open_custom_inspector(UIViewController *host, NSString *path, UIV
             ([_path isEqualToString:appBackups] || [_path hasPrefix:[appBackups stringByAppendingString:@"/"]]);
         _backupStorage = _backupManager ||
             (fileBackups.length && ([_path isEqualToString:fileBackups] || [_path hasPrefix:[fileBackups stringByAppendingString:@"/"]]));
-        // DMFILES: los bundles viven en el volumen firmado de solo lectura:
-        // se pueden hojear, pero crear/borrar/renombrar adentro solo puede
-        // dar EPERM. La data escribible de la app es su contenedor de datos
-        // (Containers/Data/Application/<UUID>/…), no el .app.
-        NSString *canonical = WQCanonicalVarPath(_path);
-        if ([canonical hasPrefix:@"/private/var/containers/Bundle/Application/"] ||
-            [canonical hasPrefix:@"/private/var/mobile/Containers/Bundle/Application/"]) {
-            _readOnly = YES;
-        }
     }
     return self;
 }

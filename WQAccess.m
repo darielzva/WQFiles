@@ -568,6 +568,8 @@ static BOOL wq_terminus_escaped_once(void)
             const char *status = terminus_last_status();
             wq_log(@"Terminus escape ret=%d: %@", ret,
                    status ? @(status) : @"?");
+            if (escaped && terminus_bundle_window_is_open())
+                terminus_bundle_window(0);  // ventana de una corrida cortada
         }
     });
     return escaped;
@@ -1494,9 +1496,81 @@ static BOOL wq_finish_fd(int fd, BOOL ok, int *err)
     return ok;
 }
 
+
+// DMFILES: los bundles (.app) viven en el volumen firmado de solo
+// lectura. Filza escribe ahi abriendo la ventana de bundles de
+// Terminus (y tomando propiedad de lo que no es del usuario). Se hace
+// lo mismo antes de cada escritura sobre una ruta de bundle: si
+// Terminus escapo, se abre la ventana y queda abierta mientras sigan
+// las escrituras (cierre tras 5 s sin escribir o al pasar a segundo
+// plano). Ojo: con la ventana abierta ninguna app se puede lanzar
+// (los bundles se ven bajo otra ruta), por eso se cierra pronto.
+static BOOL gWQBundleWindowOpen;
+static BOOL gWQBundleWindowFailed;
+static uint64_t gWQBundleWindowGen;
+
+static BOOL wq_is_bundle_path(NSString *path)
+{
+    if (!path.length) return NO;
+    NSString *c = WQCanonicalVarPath(path);
+    return [c hasPrefix:@"/private/var/containers/Bundle/"] ||
+           [c hasPrefix:@"/var/containers/Bundle/"];
+}
+
+static void wq_prepare_bundle_write(NSString *path)
+{
+    if (!wq_is_bundle_path(path) || !wq_terminus_escaped_once()) return;
+    static dispatch_once_t bgOnce;
+    dispatch_once(&bgOnce, ^{
+        [[NSNotificationCenter defaultCenter]
+            addObserverForName:@"UIApplicationDidEnterBackgroundNotification"
+                          object:nil queue:nil
+                     usingBlock:^(__unused NSNotification *n) {
+                         if (gWQBundleWindowOpen &&
+                             (terminus_bundle_window(0) == 1 ||
+                              !terminus_bundle_window_is_open())) {
+                             gWQBundleWindowOpen = NO;
+                         }
+                     }];
+    });
+    NSMutableArray<NSString *> *owns = [NSMutableArray new];
+    NSString *parent = path.stringByDeletingLastPathComponent;
+    struct stat pst;
+    if (parent.length && lstat(parent.fileSystemRepresentation, &pst) == 0 &&
+        pst.st_uid != getuid()) [owns addObject:parent];
+    struct stat st;
+    if (lstat(path.fileSystemRepresentation, &st) == 0 &&
+        st.st_uid != getuid()) [owns addObject:path];
+    if (owns.count) {
+        int changed = terminus_take_ownership(owns);
+        wq_log(@"Terminus take-ownership %@ -> %d", owns, changed);
+    }
+    if (gWQBundleWindowFailed) return;
+    if (!gWQBundleWindowOpen) {
+        if (terminus_bundle_window(1) == 1) {
+            gWQBundleWindowOpen = YES;
+            wq_log(@"Terminus bundle write window opened");
+        } else {
+            gWQBundleWindowFailed = YES;
+            wq_log(@"Terminus bundle window failed to open");
+            return;
+        }
+    }
+    uint64_t gen = ++gWQBundleWindowGen;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(5 * NSEC_PER_SEC)),
+                   dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^{
+        if (gen == gWQBundleWindowGen && gWQBundleWindowOpen &&
+            (terminus_bundle_window(0) == 1 ||
+             !terminus_bundle_window_is_open())) {
+            gWQBundleWindowOpen = NO;
+        }
+    });
+}
+
 static BOOL wq_write_checked(NSString *path, NSData *data, NSDictionary *expected,
                              NSDictionary **savedVersion, BOOL verify, NSString **errorText)
 {
+    wq_prepare_bundle_write(path);
     if (savedVersion) *savedVersion = nil;
     WQMutation mutation;
     if (!wq_mutation_open(path, expected, &mutation, O_RDWR, errorText)) return NO;
@@ -1558,6 +1632,7 @@ BOOL wq_replace_file_from(NSString *path, NSString *source, BOOL *replaceable, N
 static BOOL wq_write_from_file_checked(NSString *path, NSString *source, NSDictionary *expected,
                                        NSString **backupUnit, NSString **errorText)
 {
+    wq_prepare_bundle_write(path);
     if (backupUnit) *backupUnit = nil;
     int in = WQOpenRegularAt(AT_FDCWD, source.fileSystemRepresentation, O_RDONLY, 0);
     if (in < 0) { if (errorText) *errorText = wq_errno(errno); return NO; }
@@ -1623,6 +1698,7 @@ BOOL wq_backup_local_copy(NSString *originalPath, NSString *source, NSString **b
 
 BOOL wq_create_file_from(NSString *path, NSString *source, NSString **errorText)
 {
+    wq_prepare_bundle_write(path);
     if (wq_is_backup_storage_path(path)) {
         if (errorText) *errorText = WQLocalized(@"Backup storage cannot be modified through the file browser.");
         return NO;
@@ -1934,6 +2010,7 @@ static int wq_open_directory(NSString *path)
 
 BOOL wq_create_file(NSString *path, NSData *data, NSString **errorText)
 {
+    wq_prepare_bundle_write(path);
     if (wq_is_backup_storage_path(path)) {
         if (errorText) *errorText = WQLocalized(@"Backup storage cannot be modified through the file browser.");
         return NO;
@@ -1967,6 +2044,7 @@ BOOL wq_create_file(NSString *path, NSData *data, NSString **errorText)
 
 BOOL wq_create_dir(NSString *path, NSString **errorText)
 {
+    wq_prepare_bundle_write(path);
     if (wq_is_backup_storage_path(path)) {
         if (errorText) *errorText = WQLocalized(@"Backup storage cannot be modified through the file browser.");
         return NO;
@@ -2395,6 +2473,7 @@ WQTreeCount wq_tree_count(NSString *path, NSUInteger limit)
 
 BOOL wq_delete_expecting(NSString *path, NSDictionary<NSString *, NSNumber *> *identity, NSString **errorText)
 {
+    wq_prepare_bundle_write(path);
     if (wq_is_backup_storage_path(path)) {
         if (errorText) *errorText = WQLocalized(@"Backup storage cannot be overwritten or deleted through the file browser.");
         return NO;
@@ -2489,6 +2568,7 @@ static BOOL wq_rename_checked(int from, const char *name, int to, const char *ne
 
 BOOL wq_rename_expecting(NSString *path, NSString *newName, NSDictionary<NSString *, NSNumber *> *identity, NSString **errorText)
 {
+    wq_prepare_bundle_write(path);
     if (!WQAbsolutePathGrammar(WQCanonicalVarPath(path)) || newName.length == 0 || [newName containsString:@"/"] ||
         [newName isEqualToString:@"."] || [newName isEqualToString:@".."] || [newName rangeOfString:@"\0"].location != NSNotFound) {
         if (errorText) *errorText = WQLocalized(@"Invalid name");
@@ -2657,6 +2737,7 @@ BOOL wq_move_expecting(NSString *path, NSString *destDir, NSDictionary<NSString 
         if (errorText) *errorText = WQLocalized(@"Invalid path");
         return NO;
     }
+    wq_prepare_bundle_write([target stringByAppendingPathComponent:name]);
     NSString *sourceParent = source.stringByDeletingLastPathComponent;
     if ([sourceParent isEqualToString:target]) {
         if (errorText) *errorText = WQLocalized(@"It is already in this folder");
