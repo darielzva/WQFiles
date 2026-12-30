@@ -560,6 +560,8 @@ static NSString *wq_norm(NSString *path)
 // DMFILES: resumen de rutas de acceso (una vez por proceso) para
 // diagnosticar por que no hay acceso en un equipo: modelo/build y
 // disponibilidad de Terminus (solo iOS 27), worse_query y hotd0g.
+static NSString *wq_access_route_label(WQAccessRoute route);
+
 static void wq_log_route_diagnostics(void)
 {
     static dispatch_once_t once;
